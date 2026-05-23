@@ -39,14 +39,15 @@ server_iri = f"Item:OSW{str(SERVER_UUID).replace('-', '')}"
 try:
     # OpcUaServer[iri] returns a controller instance directly
     # (auto-resolved from _controller_types registry)
-    client = OpcUaServer[server_iri]
+    loaded = OpcUaServer[server_iri]
 except (ValueError, KeyError):
     print(f"Not found: {server_iri}. Run opc_ua_server.py first.")
     sys.exit(1)
 
-# Set runtime config (not part of the data model yet)
-client.url = OPC_URL
-client.auto_archive = True
+# Construct controller with runtime config.
+# auto_archive must be set during construction so _init_archive_database
+# can resolve storage_locations into a DB controller.
+client = OpcUaServer(loaded, url=OPC_URL, auto_archive=True)
 
 print(f"Loaded: {client.name}")
 print(f"  Channels: {[ch.name for ch in client.data_channels or []]}")
@@ -85,7 +86,11 @@ async def run():
         client.LoadChannelDataParams(channel="temperature", limit=5)
     )
     for t in results:
-        print(f"  {type(t).__name__}: {t.value:.2f}")
+        val = t.value  # ChannelDataPoint.value is a Characteristic or dict
+        if hasattr(val, "value"):
+            print(f"  {type(val).__name__}: {val.value:.2f} {val.unit}")
+        else:
+            print(f"  raw: {val}")
 
 
 if __name__ == "__main__":

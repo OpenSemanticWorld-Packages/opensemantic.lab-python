@@ -148,7 +148,8 @@ async def main():
         client.LoadChannelDataParams(channel="temperature", limit=3)
     )
     for t in results[:3]:
-        print(f"  {type(t).__name__}: {t.value} {t.unit}")
+        val = t.value  # ChannelDataPoint.value is a Characteristic instance
+        print(f"  {type(val).__name__}: {val.value} {val.unit}")
 
     print("\n--- Load pressure (raw, no characteristic) ---")
     results = await client.load_channel_data(
@@ -173,7 +174,8 @@ async def main():
         )
     )
     if results:
-        print(f"  {results[-1].value} {results[-1].unit}")
+        val = results[-1].value
+        print(f"  {val.value} {val.unit}")
 
     # Cleanup
     db_path = getattr(client.archive_database, "db_path", None)
