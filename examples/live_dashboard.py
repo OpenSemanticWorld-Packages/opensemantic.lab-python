@@ -4,7 +4,7 @@ Starts an OPC UA server that generates random temperature and pressure
 values, then connects a copy as client to subscribe, archive, and display
 data in a Panelini dashboard with archive and live tabs.
 
-Run with: panel serve examples/live_dashboard.py --port 5010
+Run with: python examples/live_dashboard.py
 """
 
 import asyncio
@@ -124,13 +124,9 @@ view = LiveDataToolView(
     title="Live DataTool Dashboard",
 )
 
-view.servable()
-
-
-# -- Start OPC UA server + client on Panel's event loop --
-
 
 async def start_opcua():
+    """Start OPC UA server + client on the event loop."""
     import sys
 
     asyncio.ensure_future(
@@ -157,4 +153,33 @@ async def start_opcua():
     print("[setup] OPC UA client connecting...", file=sys.stderr, flush=True)
 
 
-pn.state.execute(start_opcua)
+_opcua_started = False
+
+
+async def _start_opcua_once():
+    global _opcua_started
+    if _opcua_started:
+        return
+    _opcua_started = True
+    await start_opcua()
+
+
+if __name__.startswith("bokeh"):
+    # Running via: panel serve examples/live_dashboard.py
+    view.servable()
+    pn.state.execute(_start_opcua_once)
+
+elif __name__ == "__main__":
+    # Running via: python examples/live_dashboard.py
+    panel = view.panel()
+
+    def app():
+        pn.state.execute(_start_opcua_once)
+        return panel
+
+    pn.serve(
+        app,
+        port=5010,
+        show=True,
+        title="Live DataTool Dashboard",
+    )
