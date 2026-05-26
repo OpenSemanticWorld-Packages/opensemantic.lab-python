@@ -469,7 +469,7 @@ class OpcUaServerMixin(DataToolMixin):
             # Clear stale dedup state from previous connection
             self._last_notified_values = {}
             self._last_values = {}
-            self._client = Client(url=self.url)
+            self._client = Client(url=self.url, timeout=4)
             try:
                 async with self._client:
                     _logger.warning("Connected")
@@ -571,6 +571,26 @@ class OpcUaServerMixin(DataToolMixin):
             params = type(self).RunAsServerParams()
         if self.url is None:
             raise ValueError("No URL provided for the OPC UA server")
+
+        from asyncua.server.binary_server_asyncio import BinaryServer
+
+        # Patch BinaryServer.start to enable SO_REUSEADDR for port reuse
+        # after restart (asyncua doesn't set this, causing failures on Linux)
+        async def _start_with_reuse(self_bs):
+            self_bs._server = await asyncio.get_running_loop().create_server(
+                self_bs._make_protocol,
+                self_bs.hostname,
+                self_bs.port,
+                reuse_address=True,
+            )
+            if self_bs.port == 0 and len(self_bs._server.sockets) == 1:
+                sockname = self_bs._server.sockets[0].getsockname()
+                self_bs.hostname = sockname[0]
+                self_bs.port = sockname[1]
+            self_bs.logger.info("Listening on %s:%s", self_bs.hostname, self_bs.port)
+            self_bs.cleanup_task = asyncio.create_task(self_bs._close_task_loop())
+
+        BinaryServer.start = _start_with_reuse
 
         self._server = Server()
         await self._server.init()
