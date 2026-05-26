@@ -824,8 +824,9 @@ def test_client_auto_reconnect():
         )
 
         # Wait for client to reconnect and receive data
-        # (2s reconnect delay + connection + subscription setup)
-        await asyncio.sleep(8)
+        # check_connection interval: 3s, reconnect delay: 2s,
+        # connection + subscription setup: ~2-3s
+        await asyncio.sleep(12)
 
         # Cleanup
         client._state = ControllerState.stopped
