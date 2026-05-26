@@ -10,8 +10,6 @@ from opensemantic.base.v1 import (
     DataChannel,
     DataTool,
     Device,
-    DigitalDocument,
-    Event,
     Location,
     Material,
     MaterialType,
@@ -20,12 +18,13 @@ from opensemantic.base.v1 import (
     Procedure,
     Process,
     Project,
-    Slot,
     StrictParticipantsProcess,
     StrictParticipantsProcessType,
     Tool,
 )
-from opensemantic.characteristics.quantitative.v1 import Time
+from opensemantic.characteristics.quantitative.v1 import (
+    Time,
+)
 from opensemantic.core.v1 import (
     Category,
     DataStatement,
@@ -1335,159 +1334,6 @@ class GeoSample(Sample):
 #   filename:  OSW61d19dea4b9c4de8bcbde8036fc0e0a6.json
 
 
-class Tool1(Item):
-    """
-    Item that participates as a utility (almost) unchanged in a process
-    """
-
-    class Config:
-        schema_extra = {
-            "@context": [
-                "/wiki/Category:Item?action=raw&slot=jsonschema",
-                {
-                    "components": {
-                        "@id": "Property:HasStatement",
-                        "@type": "@id",
-                        "@context": {
-                            "component_instance_property": {
-                                "@id": "Property:HasProperty",
-                                "@type": "@id",
-                            },
-                            "component_instance": {
-                                "@id": "Property:HasObject",
-                                "@type": "@id",
-                            },
-                        },
-                    },
-                    "events": {"@id": "Property:HasEvent", "@type": "@id"},
-                    "purposes": {"@id": "Property:HasPurpose", "@type": "xsd:string"},
-                    "slots": {
-                        "@id": "Property:HasSlot",
-                        "@type": "@id",
-                        "@context": {
-                            "slot_osw_id": {
-                                "@id": "Property:HasOswId",
-                                "@type": "xsd:string",
-                            },
-                            "slot_id": {"@id": "Property:HasId", "@type": "xsd:string"},
-                            "name": {"@id": "Property:HasName", "@type": "xsd:string"},
-                            "description": {
-                                "@id": "Property:HasDescription",
-                                "@type": "@id",
-                            },
-                            "slot_init_date_time": {
-                                "@id": "Property:HasInitDate",
-                                "@type": "xsd:dateTime",
-                            },
-                            "slot_occupant": {
-                                "@id": "Property:HasStatement",
-                                "@type": "@id",
-                                "@context": {
-                                    "slot_occupant_instance_property": "Property:HasProperty",
-                                    "slot_occupant_instance": "Property:HasObject",
-                                },
-                            },
-                            "slot_type_restriction": {
-                                "@id": "Property:HasTypeRestriction",
-                                "@type": "@id",
-                            },
-                        },
-                    },
-                    "typical_process": {
-                        "@id": "Property:HasTypicalProcess",
-                        "@type": "@id",
-                    },
-                },
-            ],
-            "uuid": "e427aafa-fbac-4262-955b-9f690a83405d",
-            "title": "Tool",
-            "title*": {"en": "Tool", "de": "Werkzeug"},
-            "description": "Item that participates as a utility (almost) unchanged in a process",
-            "description*": {
-                "en": "Item that participates as a utility (almost) unchanged in a process",
-                "de": "Gegenstand der als Hilfsmittel (nahezu) unverändert in einem Prozess teilnimmt",
-            },
-            "defaultProperties": [],
-        }
-
-    type: list[str] | None = ["Category:OSWe427aafafbac4262955b9f690a83405d"]
-    purposes: list[str] | None = Field(
-        None,
-        eval_template=[
-            {
-                "type": "mustache-wikitext",
-                "mode": "render",
-                "value": "{{=<% %>=}} <ul><%#purposes%><li><%.%></li><%/purposes%></ul>",
-            }
-        ],
-        title="Purpose(s)",
-        title_={"de": "Zweck(e)"},
-    )
-    typical_process: list[Category] | None = Field(
-        None,
-        eval_template=[
-            {
-                "type": "mustache-wikitext",
-                "mode": "render",
-                "value": "{{=<% %>=}} <ul><%#typical_process%><li>[[:<%.%>]]</li><%/typical_process%></ul>",
-            }
-        ],
-        range="Category:Category",
-        title="Typical Process(es)",
-        title_={"de": "Typische(r) Prozess(e)"},
-    )
-    components: list[Component] | None = Field(
-        None,
-        description_={
-            "de": "Komponenten sind dauerhafte Teile eines Werkzeugs (im Gegensatz zu Slots für austauschbare Teile)."
-        },
-        eval_template=[
-            {
-                "type": "mustache-wikitext",
-                "mode": "render",
-                "value": "{{=<% %>=}} <ul><%#components%><li>[[<%component_instance%>]] ({{#switch:{{USERLANGUAGECODE}}|en=Type|de=Typ|#default=Type}}: {{#ask:[[<%component_instance%>]]|?HasType=|format=plain|mainlabel=-}})</li><%/components%></ul>",
-            }
-        ],
-        options={
-            "enable_array_copy": True,
-            "array_copy_ignore": ["uuid", "component_id", "attachments"],
-        },
-        title="Components",
-        title_={"de": "Komponenten"},
-    )
-    """
-    Component are permanent parts of a tool (vs. Slots for exchangeable parts).
-    """
-    slots: list[Slot] | None = Field(
-        None,
-        description_={
-            "de": "Slots stellen Plätze für austauschbare Teile oder Komponenten eines Werkzeugs dar (im Gegensatz zu Komponenten, die permanente Teile sind). Slot-Austauschereignisse können verwendet werden, um Änderungen an Slots zu dokumentieren. Dies ist die anfängliche Slot-Konfiguration!"
-        },
-        eval_template=[
-            {
-                "type": "mustache-wikitext",
-                "mode": "render",
-                "value": "{{=<% %>=}} <ul> <%#slots%> <li> {{Viewer/Link |page=<%slot_osw_id%>}}: {{#if: <!-- if there's at least one ToolMaintenanceEvent-->{{#ask: [[Category:OSW5433f882b9f14dca81994e058c8ab4a0]][[HasTarget::{{FULLPAGENAME}}]][[HasAction.HasSlot::<%slot_osw_id%>]]|sort=HasEndDate|order=desc|format=plain|link=none|limit=1|searchlabel=}}<!-- use the action of the latest ToolMaintenanceEvent-->|{{#ask:[[-HasAction.HasType::Category:OSW5433f882b9f14dca81994e058c8ab4a0]][[HasSlot::<%slot_osw_id%>]]<!-- same query as above-->[[-HasAction::{{#ask: [[Category:OSW5433f882b9f14dca81994e058c8ab4a0]][[HasTarget::{{FULLPAGENAME}}]][[HasAction.HasSlot::<%slot_osw_id%>]]|sort=HasEndDate|order=desc|format=plain|link=none|limit=1|searchlabel=}}]] <!-- -->|?HasOccupant=|format=plain|mainlabel=-|default={{#switch:{{USERLANGUAGECODE}}|de=Keine Belegung|#default=No occupant}} }} <!-- else use the default occupant-->|{{#ask: [[<%slot_osw_id%>]]|?HasOccupant=|format=plain|sort=HasInitDate|order=desc|limit=1|searchlabel=|mainlabel=-|default={{#switch:{{USERLANGUAGECODE}}|de=Keine Belegung|#default=No occupant}}}} }} </li> <%/slots%> </ul>",
-            }
-        ],
-        options={
-            "enable_array_copy": True,
-            "array_copy_ignore": ["uuid", "slot_osw_id", "slot_id", "attachments"],
-        },
-        title="Slot configuration",
-        title_={"de": "Slot-Konfiguration"},
-    )
-    """
-    Slots represent spaces for exchangable parts or components of a tool (vs. Components, which are permanent parts). Slot exchange events can be used to document changes on slots. This is the initial slot configuration!
-    """
-    events: list[Event] | None = Field(
-        None,
-        range="Category:OSWb97757b46edb430591758662c18d354d",
-        title="Event(s)",
-        title_={"de": "Ereignis(se)"},
-    )
-
-
 class LaboratoryProcessType(StrictParticipantsProcessType):
     class Config:
         schema_extra = {
@@ -1652,102 +1498,7 @@ class Tester(OswBaseModel):
     """
 
 
-class Procedure1(DigitalDocument):
-    """
-    Combination of several instructions or commands into a sequence or program
-    """
-
-    class Config:
-        schema_extra = {
-            "@context": [
-                "/wiki/Category:OSWafcac83979f4472298b6acdc01981728?action=raw&slot=jsonschema",
-                {
-                    "approver": {"@id": "Property:HasApprover", "@type": "@id"},
-                    "contact": {"@id": "Property:HasContact", "@type": "@id"},
-                    "creator": {"@id": "Property:HasCreator", "@type": "@id"},
-                    "orderer": {"@id": "Property:HasOrderer", "@type": "@id"},
-                    "procedure_files": {"@id": "Property:HasFile", "@type": "@id"},
-                },
-            ],
-            "uuid": "e21775c8-dd60-4739-885d-fc24c32cc548",
-            "title": "Procedure",
-            "title*": {"en": "Procedure", "de": "Prozedure"},
-            "description": "Combination of several instructions or commands into a sequence or program",
-            "description*": {
-                "en": "Combination of several instructions or commands into a sequence or program",
-                "de": "Zusammenstellung mehrerer Anweisungen oder Befehle zu einer Abfolge oder Programm",
-            },
-            "defaultProperties": ["procedure_files"],
-        }
-
-    type: list[str] | None = ["Category:OSWe21775c8dd604739885dfc24c32cc548"]
-    creator: str | None = Field(
-        None,
-        options={
-            "autocomplete": {"category": "Category:OSW44deaa5b806d41a2a88594f562b110e9"}
-        },
-        title="Creator",
-        title_={"de": "Ersteller"},
-    )
-    orderer: str | None = Field(
-        None,
-        description_={
-            "de": "Interne(r) oder externe(r) Auftraggeber*in/Kund*in/anordnende Person oder Organisationseinheit"
-        },
-        options={
-            "autocomplete": {
-                "query": "[[Category:OSW44deaa5b806d41a2a88594f562b110e9]] OR [[HasType::Category:OSW3cb8cef2225e403092f098f99bc4c472]] |?Display_title_of=label"
-            }
-        },
-        title="Orderer",
-        title_={"de": "Auftraggeber*in"},
-    )
-    """
-    Internal or external orderer/customer (person or organizational unit)
-    """
-    contact: str | None = Field(
-        None,
-        description_={"de": "Kontakt seitens Auftraggeber"},
-        options={
-            "autocomplete": {"category": "Category:OSW44deaa5b806d41a2a88594f562b110e9"}
-        },
-        title="Contact",
-        title_={"de": "Ansprechpartner"},
-    )
-    """
-    Contact person on the orderer side
-    """
-    approver: list[str] | None = Field(
-        None,
-        description_={
-            "de": "Person oder Organisationseinheit, die das Ergebnis des Auftrag validiert und genehmigt"
-        },
-        title="Approver",
-        title_={"de": "Genehmiger*in"},
-    )
-    """
-    Person or organizational unit that validates the result of the process and approves
-    """
-    procedure_files: list[str] | None = Field(
-        None,
-        description_={
-            "de": "Datei, welche die Prozedur enthält, normalerweise in einem herstellerspezifischen Format"
-        },
-        eval_template={
-            "type": "mustache-wikitext",
-            "mode": "render",
-            "value": "{{=<% %>=}} <%={{ }}=%>  {{#procedure_files}}{{{.}}};{{/procedure_files}} {{=<% %>=}} <%={{ }}=%>",
-        },
-        options={"collapsed": True},
-        title="Procedure file(s)",
-        title_={"de": "Prozedur-Datei(en)"},
-    )
-    """
-    File containing the procedure, usually in a vendor specific format
-    """
-
-
-class TestProcedure(Procedure1):
+class TestProcedure(Procedure):
     """
     A combination of several instructions or command to test something, e.g. a device for a certain capability
     """
@@ -2185,7 +1936,6 @@ MixingProcess.update_forward_refs()
 MixingSourceProcess.update_forward_refs()
 OpcUaDataChannel.update_forward_refs()
 OpcUaServer.update_forward_refs()
-Procedure1.update_forward_refs()
 Sample.update_forward_refs()
 SampleType.update_forward_refs()
 Sampling.update_forward_refs()
@@ -2193,4 +1943,3 @@ TakenSample.update_forward_refs()
 TestProcedure.update_forward_refs()
 TestSetup.update_forward_refs()
 Tester.update_forward_refs()
-Tool1.update_forward_refs()
