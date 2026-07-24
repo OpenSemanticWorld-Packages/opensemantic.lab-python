@@ -122,14 +122,16 @@ config = LiveDataToolViewConfig(
     live=LiveConfig(buffer_size=500, update_interval_ms=500, history_seconds=30),
 )
 
-# URL-persist the config in COMPRESSED_BASE64 mode (shortest, opaque param), so
-# a selection / unit / time-window choice survives a reload and can be shared.
+# URL-persist the config in PLAIN_KEYS mode (human-readable, flattened dot-path
+# query params), so a selection / unit / time-window choice survives a reload,
+# can be shared, and is legible in the address bar. Fine here since the tree is
+# tiny; a large tree would favor JSON or COMPRESSED_BASE64.
 view = LiveDataToolView(
     controllers=[client],
     config=config,
     title="Live DataTool Dashboard",
     url_sync=True,
-    url_mode=UrlConfigMode.COMPRESSED_BASE64,
+    url_mode=UrlConfigMode.PLAIN_KEYS,
 )
 
 

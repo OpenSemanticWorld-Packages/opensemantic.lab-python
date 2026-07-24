@@ -109,7 +109,7 @@ view = LiveDataToolView(
     ),
     title="Live Dashboard",
     url_sync=True,
-    url_mode=UrlConfigMode.COMPRESSED_BASE64,
+    url_mode=UrlConfigMode.PLAIN_KEYS,  # human-readable flattened query params
 )
 view.servable()
 ```
