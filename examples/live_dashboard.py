@@ -17,7 +17,7 @@ import panel as pn
 
 from opensemantic import compute_scoped_uuid
 from opensemantic.base.v1 import Database
-from opensemantic.base.view._config import LiveConfig, LiveDashboardConfig, PlotConfig
+from opensemantic.base.view import DataToolPlotControlsConfig, UrlConfigMode
 from opensemantic.characteristics.quantitative.v1 import (
     ForcePerAreaUnit,
     Pressure,
@@ -33,7 +33,11 @@ from opensemantic.lab.v1 import (
     OpcUaDataType,
     OpcUaServer,
 )
-from opensemantic.lab.view import LiveDataToolView
+from opensemantic.lab.view import (
+    LiveConfig,
+    LiveDataToolView,
+    LiveDataToolViewConfig,
+)
 
 pn.extension()
 
@@ -112,16 +116,20 @@ async def generate_value(params):
 
 # -- Build dashboard using the client --
 
-config = LiveDashboardConfig(
+config = LiveDataToolViewConfig(
     lang="en",
-    plot=PlotConfig(auto_fetch=True, row_limit=10000),
+    plot=DataToolPlotControlsConfig(auto_fetch=True, row_limit=10000),
     live=LiveConfig(buffer_size=500, update_interval_ms=500, history_seconds=30),
 )
 
+# URL-persist the config in COMPRESSED_BASE64 mode (shortest, opaque param), so
+# a selection / unit / time-window choice survives a reload and can be shared.
 view = LiveDataToolView(
     controllers=[client],
     config=config,
     title="Live DataTool Dashboard",
+    url_sync=True,
+    url_mode=UrlConfigMode.COMPRESSED_BASE64,
 )
 
 

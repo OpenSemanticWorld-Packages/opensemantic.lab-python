@@ -75,7 +75,10 @@ Features:
 - Archive tab with all base DataToolView features (stacked plots, unit switching, log console)
 - Live tab with Bokeh streaming plots updated via OPC UA subscriptions
 - Per-channel unit conversion for live data
-- Configurable history window, buffer size, and update interval via JsonEditor
+- Configurable history window, buffer size, and update interval via the `live`
+  sub-config of `LiveDataToolViewConfig`
+- Optional URL sync (`url_sync=True`) persists the selection / units / time
+  window in the browser URL (visible in the address bar of the screenshots below)
 
 ![Live Demo](docs/live_demo.gif)
 
@@ -90,13 +93,23 @@ Features:
 *Real-time OPC UA streaming with stacked Bokeh plots*
 
 ```python
-from opensemantic.lab.view import LiveDataToolView
-from opensemantic.base.view._config import LiveDashboardConfig, PlotConfig
+from opensemantic.base.view import DataToolPlotControlsConfig, UrlConfigMode
+from opensemantic.lab.view import (
+    LiveConfig,
+    LiveDataToolView,
+    LiveDataToolViewConfig,
+)
 
 view = LiveDataToolView(
     controllers=[ctrl],
-    config=LiveDashboardConfig(lang="en", plot=PlotConfig(auto_fetch=True)),
+    config=LiveDataToolViewConfig(
+        lang="en",
+        plot=DataToolPlotControlsConfig(auto_fetch=True),
+        live=LiveConfig(buffer_size=500, update_interval_ms=500, history_seconds=30),
+    ),
     title="Live Dashboard",
+    url_sync=True,
+    url_mode=UrlConfigMode.COMPRESSED_BASE64,
 )
 view.servable()
 ```

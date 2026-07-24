@@ -19,6 +19,7 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 import panel as pn
 from bokeh.models import ColumnDataSource, DatetimeTickFormatter, Range1d
 from bokeh.plotting import figure as bk_figure
+from pydantic import BaseModel, ConfigDict, Field
 
 from opensemantic.base.view._channel_utils import (
     _t,
@@ -27,10 +28,65 @@ from opensemantic.base.view._channel_utils import (
     group_channels_by_characteristic,
     resolve_value_type,
 )
-from opensemantic.base.view._config import LiveDashboardConfig
-from opensemantic.base.view._datatool_dashboard import DataToolView
+from opensemantic.base.view._datatool_dashboard import (
+    DataToolView,
+    DataToolViewConfig,
+)
 
 _logger = logging.getLogger(__name__)
+
+
+class LiveConfig(BaseModel):
+    """Config of the live-subscription component (the rolling realtime plot)."""
+
+    model_config = ConfigDict(
+        extra="allow",
+        json_schema_extra={
+            "title": "LiveConfig",
+            "defaultProperties": [
+                "buffer_size",
+                "update_interval_ms",
+                "history_seconds",
+            ],
+        },
+    )
+
+    buffer_size: int = Field(
+        1000,
+        title="Buffer size",
+        ge=10,
+        json_schema_extra={"title*": {"de": "Puffergroesse"}},
+    )
+    update_interval_ms: int = Field(
+        500,
+        title="Update interval (ms)",
+        ge=50,
+        json_schema_extra={"title*": {"de": "Aktualisierungsintervall (ms)"}},
+    )
+    history_seconds: float = Field(
+        10.0,
+        title="History window (s)",
+        gt=0,
+        json_schema_extra={"title*": {"de": "Verlaufsfenster (s)"}},
+    )
+
+
+class LiveDataToolViewConfig(DataToolViewConfig):
+    """Config for :class:`LiveDataToolView`.
+
+    Extends the channel-centered :class:`DataToolViewConfig` with a ``live``
+    sub-config driving the realtime subscription tab, mirroring how the view
+    extends :class:`DataToolView` with a live tab.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "title": "LiveDataToolViewConfig",
+            "defaultProperties": ["controllers", "lang", "tree", "plot", "live"],
+        }
+    )
+
+    live: LiveConfig = Field(default_factory=LiveConfig, title="Live")
 
 
 def get_unit_enum_for_uuid(ch_uuid, selected):
@@ -52,20 +108,32 @@ class LiveDataToolView(DataToolView):
     controllers
         List of DataToolController or OpcUaServer instances.
     config
-        LiveDashboardConfig with live subscription settings.
+        LiveDataToolViewConfig with live subscription settings.
     title
         View title.
+    embeddable
+        When True, skip the internal Panelini app so the cards can be embedded
+        into a host app via ``sidebar_cards`` / ``main_cards``.
+    url_sync
+        When True, bind the config to the browser URL.
+    url_mode
+        URL serialization mode (see ``UrlConfigMode``).
     """
+
+    config_cls = LiveDataToolViewConfig
 
     def __init__(
         self,
         controllers: Optional[List[Any]] = None,
-        config: Optional[LiveDashboardConfig] = None,
+        config: Optional[DataToolViewConfig] = None,
         title: str = "DataTool Dashboard",
+        embeddable: bool = False,
+        url_sync: bool = False,
+        url_mode=None,
     ):
-        self._live_config = config or LiveDashboardConfig()
-        # Live state
-        self._buffer_size = self._live_config.live.buffer_size
+        config = type(self)._coerce_config(config)
+        # Live state - the ``live`` sub-config drives the rolling buffers.
+        self._buffer_size = config.live.buffer_size
         self._live_buffers: Dict[str, Deque[Tuple[dt.datetime, Any]]] = defaultdict(
             lambda: deque(maxlen=self._buffer_size)
         )
@@ -75,8 +143,11 @@ class LiveDataToolView(DataToolView):
 
         super().__init__(
             controllers=controllers,
-            config=self._live_config,
+            config=config,
             title=title,
+            embeddable=embeddable,
+            url_sync=url_sync,
+            url_mode=url_mode,
         )
 
     @staticmethod
@@ -182,7 +253,7 @@ class LiveDataToolView(DataToolView):
 
         self._periodic_callback = pn.state.add_periodic_callback(
             self._update_live_plot,
-            period=self._live_config.live.update_interval_ms,
+            period=self._config.live.update_interval_ms,
         )
 
     def _stop_live(self):
@@ -220,7 +291,7 @@ class LiveDataToolView(DataToolView):
         from opensemantic.base.view._datatool_dashboard import COLORS
 
         groups = group_channels_by_characteristic(
-            self._selected, self._live_config.plot.grouping
+            self._selected, self._config.plot.grouping
         )
 
         self._live_sources.clear()
@@ -239,7 +310,7 @@ class LiveDataToolView(DataToolView):
 
             axis_label = self._get_axis_label(group_key)
             now = dt.datetime.now(dt.timezone.utc)
-            history_s = self._live_config.live.history_seconds
+            history_s = self._config.live.history_seconds
             x_range = Range1d(
                 start=now - dt.timedelta(seconds=history_s),
                 end=now,
@@ -283,7 +354,7 @@ class LiveDataToolView(DataToolView):
 
     def _update_live_plot(self):
         """Periodic callback: stream data into Bokeh ColumnDataSources."""
-        if not self._live_active or self._live_config is None:
+        if not self._live_active:
             return
 
         if not self._live_fig_built:
@@ -291,9 +362,7 @@ class LiveDataToolView(DataToolView):
             return
 
         now = dt.datetime.now(dt.timezone.utc)
-        history = getattr(
-            getattr(self._live_config, "live", None), "history_seconds", 30
-        )
+        history = self._config.live.history_seconds
         window_start = now - dt.timedelta(seconds=history)
 
         for ch_uuid, src in self._live_sources.items():
@@ -340,35 +409,26 @@ class LiveDataToolView(DataToolView):
 
         # Update x-range on all figures (local time)
         now = dt.datetime.now()
-        history = getattr(
-            getattr(self._live_config, "live", None), "history_seconds", 30
-        )
+        history = self._config.live.history_seconds
         window_start = now - dt.timedelta(seconds=history)
         for fig in self._live_figures:
             fig.x_range.start = window_start
             fig.x_range.end = now
 
-    # -- Config change handling --
+    # -- Config apply (config -> view) --
 
-    def _on_config_editor_change(self, event):
-        if not event.new or not isinstance(event.new, dict):
-            return
-        try:
-            new_config = LiveDashboardConfig(**event.new)
-        except Exception as e:
-            _logger.debug("Incomplete live config, skipping: %s", e)
-            return
-        if new_config is None:
-            return
+    def _apply_config(self, old, new):
+        """Apply a config: retime/resize the live buffers, then the base state.
 
-        old_live = self._live_config.live
-        self._live_config = new_config
-        self._config = new_config
+        Runs inside ``set_config`` (guarded by ``_applying_config``). The live
+        sub-config drives the rolling buffers and the periodic callback; the
+        base handles selection / units / time / grouping and (re)plotting.
+        """
+        old_live = getattr(old, "live", None)
+        new_live = new.live
 
-        # Handle live config changes
-        if old_live.buffer_size != new_config.live.buffer_size:
-            # Resize buffers
-            self._buffer_size = new_config.live.buffer_size
+        if old_live is None or old_live.buffer_size != new_live.buffer_size:
+            self._buffer_size = new_live.buffer_size
             new_buffers: Dict[str, Deque] = defaultdict(
                 lambda: deque(maxlen=self._buffer_size)
             )
@@ -376,18 +436,18 @@ class LiveDataToolView(DataToolView):
                 new_buffers[k].extend(buf)
             self._live_buffers = new_buffers
 
-        if (
-            old_live.update_interval_ms != new_config.live.update_interval_ms
-            and self._periodic_callback is not None
-        ):
+        interval_changed = (
+            old_live is None
+            or old_live.update_interval_ms != new_live.update_interval_ms
+        )
+        if interval_changed and self._periodic_callback is not None:
             self._periodic_callback.stop()
             self._periodic_callback = pn.state.add_periodic_callback(
                 self._update_live_plot,
-                period=new_config.live.update_interval_ms,
+                period=new_live.update_interval_ms,
             )
 
-        # Delegate base config changes
-        super()._on_config_editor_change(event)
+        super()._apply_config(old, new)
 
     def _on_controllers_changed(self):
         """Handle controllers change - also manages OPC UA lifecycle."""
