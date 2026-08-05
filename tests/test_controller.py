@@ -920,3 +920,82 @@ def test_client_auto_reconnect():
 
     assert len(received_before) > 0, "No data before server restart"
     assert len(received_after) > 0, "Client did not reconnect after server restart"
+
+
+# -- Typed write tests --
+
+
+def _capture_raw_write(server):
+    """Replace write_channel with a recorder and return the recorded list."""
+    recorded = []
+
+    async def fake_write_channel(params):
+        recorded.append((params.channel.name, params.value))
+
+    server.write_channel = fake_write_channel
+    return recorded
+
+
+def test_write_channel_typed_casts_to_integer_channel():
+    """A converted Characteristic must be cast to int for integer channels.
+
+    asyncua does not coerce: encoding a float into an Int32 variant raises
+    "required argument is not an integer".
+    """
+    channel = OpcUaDataChannel(
+        uuid=str(compute_scoped_uuid(_TEST_SERVER_UUID, "ns=2;s=Duration")),
+        node_id="ns=2;s=Duration",
+        name="Duration",
+        opcua_data_type="Int32",
+        unit=TimeUnit.milli_second,
+    )
+    server = OpcUaServer(
+        uuid=_TEST_SERVER_UUID,
+        name="TestServer",
+        label=[Label(text="Test")],
+        url="opc.tcp://localhost:48400",
+        data_channels=[channel],
+    )
+    recorded = _capture_raw_write(server)
+
+    asyncio.run(
+        server.write_channel_typed(
+            OpcUaServer.WriteChannelParams(
+                channel=server.data_channels[0],
+                value=Time(value=5, unit=TimeUnit.minute),
+            )
+        )
+    )
+
+    assert recorded == [("Duration", 300000)]
+    assert isinstance(recorded[0][1], int)
+
+
+def test_write_channel_typed_keeps_float_for_float_channel():
+    channel = OpcUaDataChannel(
+        uuid=str(compute_scoped_uuid(_TEST_SERVER_UUID, "ns=2;s=Seconds")),
+        node_id="ns=2;s=Seconds",
+        name="Seconds",
+        opcua_data_type="Float",
+        unit=TimeUnit.second,
+    )
+    server = OpcUaServer(
+        uuid=_TEST_SERVER_UUID,
+        name="TestServer",
+        label=[Label(text="Test")],
+        url="opc.tcp://localhost:48400",
+        data_channels=[channel],
+    )
+    recorded = _capture_raw_write(server)
+
+    asyncio.run(
+        server.write_channel_typed(
+            OpcUaServer.WriteChannelParams(
+                channel=server.data_channels[0],
+                value=Time(value=1.5, unit=TimeUnit.second),
+            )
+        )
+    )
+
+    assert recorded == [("Seconds", 1.5)]
+    assert isinstance(recorded[0][1], float)

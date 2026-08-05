@@ -24,6 +24,24 @@ _logger = logging.getLogger(__name__)
 
 _OPCUA_UUID_NAMESPACE = UUID("35a708e3-aee9-44d7-abe7-fe3f85362def")
 
+_INTEGER_STRUCT_CODES = "bBhHiIqQ"
+
+
+def _is_integer_data_type(opcua_data_type) -> bool:
+    """True if the channel's OPC UA data type encodes as an integer.
+
+    Read from asyncua's own struct formats rather than a hard-coded list, so
+    it cannot drift from the encoder that rejects a float. The OpcUaDataType
+    enum names the types but does not classify them.
+    """
+    if opcua_data_type is None:
+        return False
+    from asyncua.ua.ua_binary import Primitives
+
+    name = getattr(opcua_data_type, "value", opcua_data_type)
+    fmt = getattr(getattr(Primitives, str(name), None), "_fmt", None)
+    return bool(fmt) and fmt[-1] in _INTEGER_STRUCT_CODES
+
 
 class OpcUaDataChannelMixin:
     """Mixin for OpcUaDataChannel controller methods."""
@@ -333,6 +351,12 @@ class OpcUaServerMixin(DataToolMixin):
             raw_value = value.value
         else:
             raw_value = value
+
+        # A unit conversion yields a float, but asyncua does not coerce it:
+        # encoding a float into an integer variant raises "required argument
+        # is not an integer". Cast to match the channel's declared type.
+        if isinstance(raw_value, float) and _is_integer_data_type(opcua_type):
+            raw_value = int(raw_value)
 
         return await self.write_channel(
             type(self).WriteChannelParams(
