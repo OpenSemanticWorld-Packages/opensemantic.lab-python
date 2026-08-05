@@ -181,25 +181,6 @@ class OpcUaServerMixin(DataToolMixin):
         await super().stop()
         self._state = ControllerState.stopping
 
-    def get_channel_by_osw_id(self, osw_id: str):
-        """Look up a channel by osw_id across self and all subdevices.
-
-        Subchannel references are stored in the OSW backend as the osw_id of
-        a sibling channel on the same page. Accepts the full subobject IRI
-        (``Item:OSW<tool>#OSW<channel>``) as well as the bare ``OSW<channel>``
-        suffix, since only the suffix is stable across pages.
-
-        Raises ValueError if no channel with the given osw_id is found.
-        """
-        suffix = osw_id.split("#")[-1]
-        for ch in self.get_all_channels():
-            ch_osw_id = getattr(ch, "osw_id", None)
-            if ch_osw_id and (
-                ch_osw_id == osw_id or ch_osw_id.split("#")[-1] == suffix
-            ):
-                return ch
-        raise ValueError(f"No channel with osw_id '{osw_id}' found.")
-
     # -- OPC UA protocol methods --
 
     def _get_ua_data_value(
