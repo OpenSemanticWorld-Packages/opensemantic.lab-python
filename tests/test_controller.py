@@ -129,6 +129,55 @@ def test_channel_subchannels():
     assert main.subchannels[0].name == "SubChannel"
 
 
+def test_channel_subchannels_as_iris():
+    """Subchannels stored in the OSW backend are IRIs, not inline objects."""
+    main = OpcUaDataChannel(
+        uuid=str(compute_scoped_uuid(_TEST_SERVER_UUID, "ns=2;s=Main")),
+        node_id="ns=2;s=Main",
+        name="MainChannel",
+        subchannels=["Item:OSWaaa#OSWbbb"],
+    )
+    assert main.subchannels == ["Item:OSWaaa#OSWbbb"]
+
+
+def test_server_resolves_subchannel_iris(server_with_channels):
+    """A subchannel reference resolves to the channel object it points at."""
+    server = server_with_channels
+    press = server.get_channel_by_name("Pressure")
+    assert server.get_channel_by_osw_id(press.osw_id) is press
+    # The bare OSW<uuid> suffix resolves as well
+    assert server.get_channel_by_osw_id(press.osw_id.split("#")[-1]) is press
+
+
+def test_server_resolves_subchannel_iri_of_subdevice(server_with_channels):
+    """Resolution spans the whole subdevice hierarchy."""
+    server = server_with_channels
+    sub_temp = server.get_channel_by_name("SubTemperature")
+    assert server.get_channel_by_osw_id(sub_temp.osw_id) is sub_temp
+
+
+def test_server_resolve_unknown_osw_id_raises(server_with_channels):
+    with pytest.raises(ValueError):
+        server_with_channels.get_channel_by_osw_id("Item:OSWaaa#OSWbbb")
+
+
+def test_subchannel_references_roundtrip(server_with_channels):
+    """Subchannel osw_ids survive serialization and still resolve on reload."""
+    import json
+
+    server = server_with_channels
+    temp = server.get_channel_by_name("Temperature")
+    press = server.get_channel_by_name("Pressure")
+    temp.subchannels = [press.osw_id]
+
+    reloaded = OpcUaServer(**json.loads(server.model_dump_json(exclude_none=True)))
+    reloaded_temp = reloaded.get_channel_by_name("Temperature")
+    assert reloaded_temp.subchannels == [press.osw_id]
+    assert reloaded.get_channel_by_osw_id(reloaded_temp.subchannels[0]).name == (
+        "Pressure"
+    )
+
+
 # -- Subobject ID tests --
 
 
@@ -381,6 +430,32 @@ def test_v1_channel_subchannels():
     )
     assert len(main.subchannels) == 1
     assert main.subchannels[0].name == "V1SubChannel"
+
+
+def test_v1_channel_subchannels_as_iris():
+    main = OpcUaDataChannel_v1(
+        uuid=str(compute_scoped_uuid(_TEST_SERVER_UUID, "ns=2;s=V1Main")),
+        node_id="ns=2;s=V1Main",
+        name="V1MainChannel",
+        subchannels=["Item:OSWaaa#OSWbbb"],
+    )
+    assert main.subchannels == ["Item:OSWaaa#OSWbbb"]
+
+
+def test_v1_server_resolves_subchannel_iris():
+    ch = OpcUaDataChannel_v1(
+        uuid=str(compute_scoped_uuid(_TEST_SERVER_UUID, "ns=2;s=V1Press")),
+        node_id="ns=2;s=V1Press",
+        name="V1Pressure",
+    )
+    server = OpcUaServer_v1(
+        uuid=_TEST_SERVER_UUID,
+        name="V1Server",
+        label=[Label(text="V1", lang="en")],
+        url="opc.tcp://localhost:48402",
+        data_channels=[ch],
+    )
+    assert server.get_channel_by_osw_id(ch.osw_id) is server.data_channels[0]
 
 
 # -- v1 OpcUaServer tests --
