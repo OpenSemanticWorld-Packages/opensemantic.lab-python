@@ -24,23 +24,27 @@ _logger = logging.getLogger(__name__)
 
 _OPCUA_UUID_NAMESPACE = UUID("35a708e3-aee9-44d7-abe7-fe3f85362def")
 
-_INTEGER_STRUCT_CODES = "bBhHiIqQ"
+_FIRST_INTEGER_VARIANT_TYPE = 2  # SByte
+_LAST_INTEGER_VARIANT_TYPE = 9  # UInt64
 
 
 def _is_integer_data_type(opcua_data_type) -> bool:
     """True if the channel's OPC UA data type encodes as an integer.
 
-    Read from asyncua's own struct formats rather than a hard-coded list, so
-    it cannot drift from the encoder that rejects a float. The OpcUaDataType
-    enum names the types but does not classify them.
+    OpcUaDataType mirrors ua.VariantType, whose numbering is fixed by the OPC
+    UA specification: SByte (2) through UInt64 (9) are the integer types, with
+    Boolean below and Float/Double above. Resolved against asyncua rather than
+    a hard-coded name list so it cannot drift from the encoder.
     """
     if opcua_data_type is None:
         return False
-    from asyncua.ua.ua_binary import Primitives
+    from asyncua import ua
 
     name = getattr(opcua_data_type, "value", opcua_data_type)
-    fmt = getattr(getattr(Primitives, str(name), None), "_fmt", None)
-    return bool(fmt) and fmt[-1] in _INTEGER_STRUCT_CODES
+    member = getattr(ua.VariantType, str(name), None)
+    if member is None:
+        return False
+    return _FIRST_INTEGER_VARIANT_TYPE <= member.value <= _LAST_INTEGER_VARIANT_TYPE
 
 
 class OpcUaDataChannelMixin:
