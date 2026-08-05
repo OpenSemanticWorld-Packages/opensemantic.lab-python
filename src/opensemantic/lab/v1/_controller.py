@@ -4,7 +4,7 @@ Composes mixin methods with v1 OpcUaDataChannel and OpcUaServer models.
 """
 
 import logging
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
 
 from pydantic import ConfigDict, PrivateAttr
 
@@ -19,7 +19,9 @@ _logger = logging.getLogger(__name__)
 class OpcUaDataChannel(OpcUaDataChannelMixin, _OpcUaDataChannel):
     """Enhanced v1 OpcUaDataChannel with uuid5 generation and helper methods."""
 
-    subchannels: Optional[List["OpcUaDataChannel"]] = None
+    subchannels: Optional[List[Union[str, "OpcUaDataChannel"]]] = None
+    """IRIs of the subchannels, as stored in the OSW backend. Inline channel
+    objects are accepted too, but do not round-trip through the backend."""
 
 
 try:
