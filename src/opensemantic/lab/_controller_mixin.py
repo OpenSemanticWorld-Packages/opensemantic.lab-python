@@ -24,6 +24,28 @@ _logger = logging.getLogger(__name__)
 
 _OPCUA_UUID_NAMESPACE = UUID("35a708e3-aee9-44d7-abe7-fe3f85362def")
 
+_FIRST_INTEGER_VARIANT_TYPE = 2  # SByte
+_LAST_INTEGER_VARIANT_TYPE = 9  # UInt64
+
+
+def _is_integer_data_type(opcua_data_type) -> bool:
+    """True if the channel's OPC UA data type encodes as an integer.
+
+    OpcUaDataType mirrors ua.VariantType, whose numbering is fixed by the OPC
+    UA specification: SByte (2) through UInt64 (9) are the integer types, with
+    Boolean below and Float/Double above. Resolved against asyncua rather than
+    a hard-coded name list so it cannot drift from the encoder.
+    """
+    if opcua_data_type is None:
+        return False
+    from asyncua import ua
+
+    name = getattr(opcua_data_type, "value", opcua_data_type)
+    member = getattr(ua.VariantType, str(name), None)
+    if member is None:
+        return False
+    return _FIRST_INTEGER_VARIANT_TYPE <= member.value <= _LAST_INTEGER_VARIANT_TYPE
+
 
 class OpcUaDataChannelMixin:
     """Mixin for OpcUaDataChannel controller methods."""
@@ -158,25 +180,6 @@ class OpcUaServerMixin(DataToolMixin):
 
         await super().stop()
         self._state = ControllerState.stopping
-
-    def get_channel_by_osw_id(self, osw_id: str):
-        """Look up a channel by osw_id across self and all subdevices.
-
-        Subchannel references are stored in the OSW backend as the osw_id of
-        a sibling channel on the same page. Accepts the full subobject IRI
-        (``Item:OSW<tool>#OSW<channel>``) as well as the bare ``OSW<channel>``
-        suffix, since only the suffix is stable across pages.
-
-        Raises ValueError if no channel with the given osw_id is found.
-        """
-        suffix = osw_id.split("#")[-1]
-        for ch in self.get_all_channels():
-            ch_osw_id = getattr(ch, "osw_id", None)
-            if ch_osw_id and (
-                ch_osw_id == osw_id or ch_osw_id.split("#")[-1] == suffix
-            ):
-                return ch
-        raise ValueError(f"No channel with osw_id '{osw_id}' found.")
 
     # -- OPC UA protocol methods --
 
@@ -333,6 +336,12 @@ class OpcUaServerMixin(DataToolMixin):
             raw_value = value.value
         else:
             raw_value = value
+
+        # A unit conversion yields a float, but asyncua does not coerce it:
+        # encoding a float into an integer variant raises "required argument
+        # is not an integer". Cast to match the channel's declared type.
+        if isinstance(raw_value, float) and _is_integer_data_type(opcua_type):
+            raw_value = int(raw_value)
 
         return await self.write_channel(
             type(self).WriteChannelParams(
