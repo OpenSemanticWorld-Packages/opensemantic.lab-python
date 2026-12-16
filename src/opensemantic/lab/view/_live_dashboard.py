@@ -118,6 +118,9 @@ class LiveDataToolView(DataToolView):
         When True, bind the config to the browser URL.
     url_mode
         URL serialization mode (see ``UrlConfigMode``).
+    auto_start_clients
+        When True (default), start ``run_as_client`` on idle OPC UA
+        controllers. Set False when the caller manages the connections.
     """
 
     config_cls = LiveDataToolViewConfig
@@ -130,8 +133,11 @@ class LiveDataToolView(DataToolView):
         embeddable: bool = False,
         url_sync: bool = False,
         url_mode=None,
+        auto_start_clients: bool = True,
     ):
         config = type(self)._coerce_config(config)
+        self._auto_start_clients = auto_start_clients
+        self._record_guard = False
         # Live state - the ``live`` sub-config drives the rolling buffers.
         self._buffer_size = config.live.buffer_size
         self._live_buffers: Dict[str, Deque[Tuple[dt.datetime, Any]]] = defaultdict(
@@ -140,6 +146,7 @@ class LiveDataToolView(DataToolView):
         self._live_active = False
         self._periodic_callback = None
         self._original_callbacks: Dict[str, Any] = {}
+        self._live_wrappers: Dict[str, Any] = {}
 
         super().__init__(
             controllers=controllers,
@@ -177,8 +184,16 @@ class LiveDataToolView(DataToolView):
         )
         self._live_toggle.param.watch(self._on_live_toggle, ["value"])
 
+        self._record_toggle = pn.widgets.Toggle(
+            name=_t("record", self.lang),
+            button_type="danger",
+            value=any(getattr(c, "auto_archive", False) for c in self._recordable()),
+            disabled=not self._recordable(),
+        )
+        self._record_toggle.param.watch(self._on_record_toggle, ["value"])
+
         self._live_panel = pn.Column(
-            pn.Row(self._live_toggle),
+            pn.Row(self._live_toggle, self._record_toggle),
             self._live_bokeh_col,
         )
 
@@ -220,6 +235,44 @@ class LiveDataToolView(DataToolView):
             self._live_toggle.button_type = "primary"
             self._stop_live()
 
+    def _recordable(self) -> List[Any]:
+        """OPC UA controllers that have an archive database."""
+        return [
+            c
+            for c in self._controllers
+            if self._is_opcua_controller(c)
+            and getattr(c, "archive_database", None) is not None
+        ]
+
+    def _on_record_toggle(self, event):
+        if self._record_guard:
+            return
+        asyncio.ensure_future(self._apply_recording(bool(event.new)))
+
+    async def _apply_recording(self, enable: bool) -> None:
+        """Switch auto archiving of all recordable controllers.
+
+        The toggle is disabled while this runs. On error the toggle value is
+        set back without triggering the watcher again.
+        """
+        from opensemantic.base import DataToolMixin
+
+        self._record_toggle.disabled = True
+        try:
+            for ctrl in self._recordable():
+                await ctrl.configure_auto_archive(
+                    DataToolMixin.AutoArchiveParams(enable=enable)
+                )
+        except Exception as e:
+            _logger.error("Failed to switch recording: %s", e)
+            self._record_guard = True
+            try:
+                self._record_toggle.value = not enable
+            finally:
+                self._record_guard = False
+        finally:
+            self._record_toggle.disabled = not self._recordable()
+
     def _install_live_callbacks(self):
         """Install data change callbacks on all selected OPC UA controllers."""
         for ctrl, ch in self._selected:
@@ -241,6 +294,7 @@ class LiveDataToolView(DataToolView):
                             _logger.error("Error in original callback: %s", e)
 
                 ctrl._channel_datachange_notification_callback = on_data
+                self._live_wrappers[ctrl_key] = on_data
 
     def _start_live(self):
         """Begin live data collection from OPC UA controllers."""
@@ -266,10 +320,17 @@ class LiveDataToolView(DataToolView):
         # Restore original callbacks
         for ctrl, ch in self._selected:
             ctrl_key = str(id(ctrl))
-            if ctrl_key in self._original_callbacks:
+            wrapper = self._live_wrappers.get(ctrl_key)
+            if wrapper is None:
+                continue
+            # Another view may have wrapped ours. Then our wrapper stays in
+            # the chain and only forwards, because _live_active is False.
+            current = getattr(ctrl, "_channel_datachange_notification_callback", None)
+            if current is wrapper:
                 ctrl._channel_datachange_notification_callback = (
                     self._original_callbacks.pop(ctrl_key)
                 )
+                del self._live_wrappers[ctrl_key]
 
     def _on_live_data(self, params: Any):
         """Handle incoming OPC UA data change notification.
@@ -458,7 +519,7 @@ class LiveDataToolView(DataToolView):
         super()._on_controllers_changed()
 
         # Auto-connect new OPC UA controllers
-        for ctrl in self._controllers:
+        for ctrl in self._controllers if self._auto_start_clients else []:
             if self._is_opcua_controller(ctrl):
                 state = getattr(ctrl, "_state", None)
                 if state is None or str(state) == "ControllerState.idle":
