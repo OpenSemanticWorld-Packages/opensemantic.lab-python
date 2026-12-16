@@ -178,6 +178,11 @@ class OpcUaServerMixin(DataToolMixin):
     async def stop(self):
         from opensemantic.lab._controller import ControllerState
 
+        # Set before the flush so that a connect or reconnect in progress
+        # sees the request. Absent when run_as_client has not started yet.
+        stop_requested = getattr(self, "_stop_requested", None)
+        if stop_requested is not None:
+            stop_requested.set()
         await super().stop()
         self._state = ControllerState.stopping
 
@@ -479,6 +484,7 @@ class OpcUaServerMixin(DataToolMixin):
 
         self._mode = ControllerMode.client
         self._state = ControllerState.idle
+        self._stop_requested = asyncio.Event()
         if params is None:
             params = type(self).RunAsClientParams()
         if self.url is None:
@@ -497,7 +503,7 @@ class OpcUaServerMixin(DataToolMixin):
             type(self).AutoArchiveParams(enable=params.auto_archive)
         )
 
-        while self._state == ControllerState.idle:
+        while self._state == ControllerState.idle and not self._stop_requested.is_set():
             _logger.warning("Connecting")
             self._state = ControllerState.connecting
             # Clear stale dedup state from previous connection
@@ -506,6 +512,8 @@ class OpcUaServerMixin(DataToolMixin):
             self._client = Client(url=self.url, timeout=4)
             try:
                 async with self._client:
+                    if self._stop_requested.is_set():
+                        break
                     _logger.warning("Connected")
                     self._state = ControllerState.connected
 
@@ -560,7 +568,10 @@ class OpcUaServerMixin(DataToolMixin):
                     last_block_read_time = {ms: 0 for ms in read_groups.keys()}
                     last_connection_check = asyncio.get_event_loop().time()
 
-                    while self._state == ControllerState.connected:
+                    while (
+                        self._state == ControllerState.connected
+                        and not self._stop_requested.is_set()
+                    ):
                         for interval_ms, channels in read_groups.items():
                             current_time = asyncio.get_event_loop().time()
                             if current_time >= last_block_read_time[interval_ms] + (
@@ -584,14 +595,22 @@ class OpcUaServerMixin(DataToolMixin):
                             await self._client.check_connection()
                         await asyncio.sleep(0.001)
 
-                    if self._state == ControllerState.reset:
+                    if (
+                        self._state == ControllerState.reset
+                        and not self._stop_requested.is_set()
+                    ):
                         _logger.warning("Resetting connection")
                         self._state = ControllerState.idle
             except (ConnectionError, OSError, ua.UaError, asyncio.TimeoutError) as e:
                 _logger.error("Connection error: %s", e)
+                if self._stop_requested.is_set():
+                    break
                 _logger.warning("Reconnecting in 2 seconds")
                 self._state = ControllerState.idle
-                await asyncio.sleep(2)
+                try:
+                    await asyncio.wait_for(self._stop_requested.wait(), timeout=2)
+                except asyncio.TimeoutError:
+                    pass
         self._state = ControllerState.stopped
 
     async def run_as_server(self, params=None):
