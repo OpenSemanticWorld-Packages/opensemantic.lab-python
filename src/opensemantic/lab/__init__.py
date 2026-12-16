@@ -19,5 +19,11 @@ from opensemantic.lab._model import *  # noqa F401
 
 try:
     from opensemantic.lab._controller import *  # noqa F401
+    from opensemantic.lab.client_app import (  # noqa F401
+        ClientApp,
+        ClientAppConfig,
+        config_from_env,
+        main,
+    )
 except ImportError:
     pass
