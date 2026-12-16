@@ -74,6 +74,10 @@ try:
         archive_database: Optional[Any] = None
         auto_archive: bool = False
         reset_opcua_connection_on_error: bool = False
+        # TEMPORARY: moves to the OpcUaServer schema, see docs/pending-schema-changes.md
+        namespace_uri: Optional[str] = "http://example.org"
+        # TEMPORARY: moves to the OpcUaServer schema, see docs/pending-schema-changes.md
+        object_name: Optional[str] = "MyObject"
 
         _mode: ControllerMode = PrivateAttr(default=ControllerMode.client)
         _state: ControllerState = PrivateAttr(default=ControllerState.idle)

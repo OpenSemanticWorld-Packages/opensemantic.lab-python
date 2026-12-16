@@ -630,9 +630,11 @@ class OpcUaServerMixin(DataToolMixin):
         await self._server.init()
         self._server.set_endpoint(self.url)
         self._server.set_server_name("OPC UA Server")
-        idx = await self._server.register_namespace("http://example.org")
+        idx = await self._server.register_namespace(
+            self.namespace_uri or "http://example.org"
+        )
         objects = self._server.nodes.objects
-        my_object = await objects.add_object(idx, "MyObject")
+        my_object = await objects.add_object(idx, self.object_name or "MyObject")
 
         variables = {}
         for channel in self.get_all_channels():
