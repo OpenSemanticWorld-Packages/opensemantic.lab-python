@@ -13,7 +13,11 @@ Add both properties to `properties`, after `url`.
 
 ## Properties
 
+The outer braces make the block valid JSON on its own. Copy the two keys inside
+them into `properties`, after `url`.
+
 ```json
+{
 "namespace_uri": {
     "title": "Namespace URI",
     "title*": {
@@ -38,6 +42,7 @@ Add both properties to `properties`, after `url`.
     },
     "type": "string",
     "default": "MyObject"
+}
 }
 ```
 
