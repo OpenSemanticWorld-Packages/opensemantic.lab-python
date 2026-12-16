@@ -245,8 +245,10 @@ class LiveDataToolView(DataToolView):
         ]
 
     def _on_record_toggle(self, event):
-        if self._record_guard:
+        if self._record_guard or self._record_toggle.disabled:
             return
+        # Disable now so that a second event cannot schedule an overlap
+        self._record_toggle.disabled = True
         asyncio.ensure_future(self._apply_recording(bool(event.new)))
 
     async def _apply_recording(self, enable: bool) -> None:
@@ -265,12 +267,15 @@ class LiveDataToolView(DataToolView):
                 )
         except Exception as e:
             _logger.error("Failed to switch recording: %s", e)
+        finally:
+            # Show the real state, the flag may have changed before an error
             self._record_guard = True
             try:
-                self._record_toggle.value = not enable
+                self._record_toggle.value = any(
+                    getattr(c, "auto_archive", False) for c in self._recordable()
+                )
             finally:
                 self._record_guard = False
-        finally:
             self._record_toggle.disabled = not self._recordable()
 
     def _install_live_callbacks(self):

@@ -14,8 +14,12 @@ class StubArchiveDatabase:
         self.tool_ids = list(tool_ids)
         self.created = 0
         self.flushed = 0
+        self.fail_tools_list = False
+        self.fail_flush = False
 
     async def get_tools_list(self):
+        if self.fail_tools_list:
+            raise RuntimeError("tools list failed")
         return self.tool_ids
 
     async def create_tool(self, params):
@@ -23,6 +27,8 @@ class StubArchiveDatabase:
 
     async def flush_buffer(self):
         self.flushed += 1
+        if self.fail_flush:
+            raise RuntimeError("flush failed")
 
 
 def make_ctrl(auto_archive=False, with_db=True):
@@ -66,13 +72,59 @@ def test_record_toggle_enables_and_disables():
     assert stub.flushed == 1
 
 
-def test_record_toggle_reverts_on_error():
+def spy_apply(view):
+    calls = []
+    original = view._apply_recording
+
+    def spy(enable):
+        calls.append(enable)
+        return original(enable)
+
+    view._apply_recording = spy
+    return calls
+
+
+async def drive_toggle(view, *values):
+    """Change the widget while the loop runs, then await scheduled tasks."""
+    for value in values:
+        view._record_toggle.value = value
+    current = asyncio.current_task()
+    pending = [t for t in asyncio.all_tasks() if t is not current]
+    await asyncio.gather(*pending)
+
+
+def test_record_toggle_shows_real_state_after_enable_error():
+    ctrl, stub = make_ctrl()
+    stub.fail_tools_list = True
+    view = make_view(ctrl, auto_start_clients=False)
+    calls = spy_apply(view)
+    asyncio.run(drive_toggle(view, True))
+    assert calls == [True]
+    # configure_auto_archive sets the flag before the failing call
+    assert ctrl.auto_archive is True
+    assert view._record_toggle.value is ctrl.auto_archive
+    assert view._record_toggle.disabled is False
+
+
+def test_record_toggle_shows_real_state_after_disable_error():
+    ctrl, stub = make_ctrl(auto_archive=True)
+    stub.fail_flush = True
+    view = make_view(ctrl, auto_start_clients=False)
+    calls = spy_apply(view)
+    asyncio.run(drive_toggle(view, False))
+    assert calls == [False]
+    assert ctrl.auto_archive is False
+    assert view._record_toggle.value is ctrl.auto_archive
+    assert view._record_toggle.disabled is False
+
+
+def test_record_toggle_second_change_does_not_overlap():
     ctrl, _ = make_ctrl()
     view = make_view(ctrl, auto_start_clients=False)
-    ctrl.configure_auto_archive = AsyncMock(side_effect=ValueError("boom"))
-    asyncio.run(view._apply_recording(True))
-    assert view._record_toggle.value is False
-    assert view._record_toggle.disabled is False
+    calls = spy_apply(view)
+    asyncio.run(drive_toggle(view, True, False))
+    assert calls == [True]
+    assert view._record_toggle.value is ctrl.auto_archive
 
 
 def test_stop_live_keeps_other_view_chain():
