@@ -93,7 +93,11 @@ def test_server_custom_namespace_and_object():
 
 def test_v1_controller_has_namespace_fields():
     s = OpcUaServer_v1(
-        name="x", label=[Label(text="x", lang="en")], namespace_uri="urn:a", object_name="B")
+        name="x",
+        label=[Label(text="x", lang="en")],
+        namespace_uri="urn:a",
+        object_name="B",
+    )
     assert (s.namespace_uri, s.object_name) == ("urn:a", "B")
 
 
