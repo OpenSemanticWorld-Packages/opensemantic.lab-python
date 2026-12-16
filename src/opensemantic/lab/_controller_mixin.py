@@ -179,12 +179,13 @@ class OpcUaServerMixin(DataToolMixin):
         from opensemantic.lab._controller import ControllerState
 
         # Set before the flush so that a connect or reconnect in progress
-        # sees the request. Absent when run_as_client has not started yet.
-        stop_requested = getattr(self, "_stop_requested", None)
-        if stop_requested is not None:
-            stop_requested.set()
+        # sees the request. None when run_as_client has not started yet.
+        if self._stop_requested is not None:
+            self._stop_requested.set()
         await super().stop()
-        self._state = ControllerState.stopping
+        # run_as_client may have returned while the flush was suspended
+        if self._state != ControllerState.stopped:
+            self._state = ControllerState.stopping
 
     # -- OPC UA protocol methods --
 

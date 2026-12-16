@@ -3,6 +3,7 @@
 Composes mixin methods with v2 OpcUaDataChannel and OpcUaServer models.
 """
 
+import asyncio
 import logging
 from enum import Enum
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
@@ -81,6 +82,7 @@ try:
 
         _mode: ControllerMode = PrivateAttr(default=ControllerMode.client)
         _state: ControllerState = PrivateAttr(default=ControllerState.idle)
+        _stop_requested: Optional[asyncio.Event] = PrivateAttr(default=None)
         _server: Optional[Server] = PrivateAttr(default=None)
         _client: Optional[Client] = PrivateAttr(default=None)
         _subscription_handler: Optional[SubscriptionHandler] = PrivateAttr(default=None)

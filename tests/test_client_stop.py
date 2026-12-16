@@ -89,6 +89,28 @@ def test_stop_while_reconnecting():
     assert state == ControllerState.stopped
 
 
+def test_stop_state_stopped_when_flush_suspends():
+    # stop() sets the event, then suspends in the flush while run_as_client
+    # wakes from the pause and returns. stop() must not overwrite stopped.
+    class SlowArchive:
+        async def flush_buffer(self):
+            await asyncio.sleep(0.5)
+
+    async def run():
+        client = make_client(f"opc.tcp://127.0.0.1:{free_port()}/")
+        task = asyncio.ensure_future(client.run_as_client(params_with_callback(client)))
+        try:
+            await asyncio.sleep(2.5)
+            client.archive_database = SlowArchive()
+            await client.stop()
+            await asyncio.wait_for(task, timeout=10)
+            return client._state
+        finally:
+            await cancel(task)
+
+    assert asyncio.run(run()) == ControllerState.stopped
+
+
 def test_stop_while_connect_hangs():
     # the server accepts the TCP connection and never answers
     async def run():
