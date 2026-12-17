@@ -11,12 +11,21 @@ Variants:
 - ``client_app``: ``ClientApp.serve()`` with a stub controller source and
   archive, ``run_as_client`` and the flush loop running, ``get_tools_list``
   takes 0.2 s
+- ``client_app_live``: ``ClientApp.serve()`` against an in-process OPC UA
+  server with 32 channels; in the browser all channels are selected and Live
+  is switched on before the Record click, so notifications arrive and the
+  periodic live plot update runs
+
+Result on 2026-12-17: no variant reproduces the bug (the browser kept the
+toggle on in every run), so all variants pass.
 """
 
 import asyncio
+import random
 import socket
 import threading
 import time
+from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 
@@ -25,11 +34,28 @@ pytest.importorskip("playwright")
 import panel as pn  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
 
+from opensemantic import compute_scoped_uuid  # noqa: E402
 from opensemantic.base.view._channel_utils import _t  # noqa: E402
+from opensemantic.characteristics.quantitative.v1 import (  # noqa: E402
+    Time,
+    TimeUnit,
+    Voltage,
+    VoltageUnit,
+)
+from opensemantic.core.v1 import Label  # noqa: E402
+from opensemantic.lab._controller import ControllerMode  # noqa: E402
 from opensemantic.lab.client_app import ClientApp, ClientAppConfig  # noqa: E402
-from opensemantic.lab.v1 import OpcUaServer  # noqa: E402
+from opensemantic.lab.v1 import (  # noqa: E402
+    OpcUaClientMode,
+    OpcUaDataChannel,
+    OpcUaDataType,
+    OpcUaServer,
+)
 from opensemantic.lab.view import LiveDataToolView  # noqa: E402
-from tests.test_live_view_recording import make_ctrl  # noqa: E402
+from tests.test_live_view_recording import (  # noqa: E402
+    StubArchiveDatabase,
+    make_ctrl,
+)
 
 OBSERVE_SECONDS = 4.0
 SAMPLE_INTERVAL = 0.25
@@ -272,6 +298,258 @@ def test_record_toggle_single_click_in_browser(variant, monkeypatch):
         print(f"\nvariant: {variant}")
         timeline.dump()
         print(f"configure_auto_archive calls (enable, t): {calls}")
+
+    click_calls = [c for c in calls if c[1] >= click_time]
+    state, value, disabled = samples[-1]
+    assert len(click_calls) == 1, click_calls
+    assert final_auto_archive is True
+    assert value is True
+    assert state["active"] is True
+    assert disabled is False
+    assert state["disabled"] is False
+
+
+LIVE_OBSERVE_SECONDS = 6.0
+LIVE_SERVER_UUID = uuid5(NAMESPACE_URL, "Record Toggle Live Server")
+
+
+def make_live_definition(url: str) -> OpcUaServer:
+    """32 channels ai0..ai31, shaped like the NI 9205 server definition."""
+    channels = []
+    for i in range(32):
+        node_id = f"ns=2;s=ai{i}"
+        channels.append(
+            OpcUaDataChannel(
+                uuid=compute_scoped_uuid(LIVE_SERVER_UUID, node_id),
+                node_id=node_id,
+                name=f"ai{i}",
+                label=[Label(text="Voltage")],
+                opcua_data_type=OpcUaDataType.Double,
+                client_mode=OpcUaClientMode.Subscription,
+                sampling_interval=Time(value=100, unit=TimeUnit.milli_second),
+                refresh_interval=Time(value=1000, unit=TimeUnit.milli_second),
+                characteristic=Voltage.get_cls_iri(),
+                unit=VoltageUnit.volt,
+            )
+        )
+    return OpcUaServer(
+        uuid=LIVE_SERVER_UUID,
+        name="Record Toggle Live Server",
+        label=[Label(text="Record Toggle Live Server")],
+        url=url,
+        data_channels=channels,
+        auto_archive=False,
+    )
+
+
+def opcua_server_thread(server_ctrl):
+    async def serve(stop, ready):
+        async def value(params):
+            return random.uniform(-10.0, 10.0)
+
+        task = asyncio.ensure_future(
+            server_ctrl.run_as_server(
+                OpcUaServer.RunAsServerParams(get_channel_value_callback=value)
+            )
+        )
+        await asyncio.sleep(1.5)
+        ready.set()
+        await stop.wait()
+        server_ctrl._state = None  # ends the server loop
+        try:
+            await asyncio.wait_for(task, 10)
+        except Exception:
+            task.cancel()
+
+    return LoopThread(serve)
+
+
+@pytest.mark.parametrize("variant", ["client_app_live"])
+def test_record_toggle_single_click_with_live_data(variant, monkeypatch):
+    # Does not reproduce the bug: passes in 3 of 3 runs on 2026-12-17
+    timeline = Timeline()
+    url = f"opc.tcp://127.0.0.1:{free_port()}"
+    opcua = opcua_server_thread(make_live_definition(url))
+
+    ctrl = make_live_definition(url)
+    ctrl._mode = ControllerMode.client
+    stub = StubArchiveDatabase(
+        [ctrl.get_osw_id()] + [d.get_osw_id() for d in ctrl.get_subdevices()]
+    )
+    ctrl.archive_database = stub
+
+    original_tools_list = stub.get_tools_list
+
+    async def tools_list():
+        timeline.add("db", "get_tools_list start")
+        await asyncio.sleep(0.2)
+        result = await original_tools_list()
+        timeline.add("db", "get_tools_list end")
+        return result
+
+    async def start_offline_sync():
+        pass
+
+    async def stop_offline_sync(timeout_s=None):
+        pass
+
+    stub.get_tools_list = tools_list
+    stub.start_offline_sync = start_offline_sync
+    stub.stop_offline_sync = stop_offline_sync
+
+    calls = []
+    original_configure = OpcUaServer.configure_auto_archive
+
+    async def configure_spy(self, params):
+        if self is not ctrl:
+            return await original_configure(self, params)
+        calls.append((params.enable, timeline.now()))
+        timeline.add("ctrl", f"configure_auto_archive(enable={params.enable}) start")
+        try:
+            await original_configure(self, params)
+        finally:
+            timeline.add(
+                "ctrl",
+                f"configure_auto_archive(enable={params.enable}) end, "
+                f"auto_archive={self.auto_archive}",
+            )
+
+    monkeypatch.setattr(OpcUaServer, "configure_auto_archive", configure_spy)
+
+    views = []
+    live_runs = []
+
+    def create_view(self):
+        view = watch_view(original_create_view(self), timeline, views)
+        original_update = view._update_live_plot
+
+        def update_live_plot():
+            n = sum(len(b) for b in view._live_buffers.values())
+            live_runs.append((timeline.now(), n))
+            timeline.add(
+                "live",
+                f"_update_live_plot: buffered={n} "
+                f"fig_built={getattr(view, '_live_fig_built', False)} "
+                f"toggle_id={id(view._record_toggle)}",
+            )
+            return original_update()
+
+        view._update_live_plot = update_live_plot
+        return view
+
+    port = free_port()
+    config = ClientAppConfig(
+        server_iri="Item:OSWtest",
+        document_store_path="unused.json",
+        pgrst_url="http://127.0.0.1:1",
+        pgrst_token="token",
+        gui_port=port,
+        websocket_origins=[f"127.0.0.1:{port}", f"localhost:{port}"],
+    )
+    monkeypatch.setattr(ClientApp, "load_controller", lambda self: ctrl)
+    monkeypatch.setattr(ClientApp, "_create_archive", lambda self, c: stub)
+    original_create_view = ClientApp.create_view
+    monkeypatch.setattr(ClientApp, "create_view", create_view)
+    server = client_app_server(ClientApp(config), port)
+
+    samples = []
+    click_time = None
+    final_auto_archive = None
+    opcua.start()
+    timeline.add("opcua", f"server started at {url}")
+    try:
+        server.start()
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            page = browser.new_page(viewport={"width": 1920, "height": 1080})
+            page.on(
+                "console",
+                lambda msg: timeline.add("console", f"{msg.type}: {msg.text}"),
+            )
+            page.on("pageerror", lambda err: timeline.add("pageerror", str(err)))
+            page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
+            assert len(views) == 1
+            view = views[0]
+            record_label = _t("record", view.lang)
+            live_label = _t("live", view.lang)
+
+            page.locator(".bk-tab", has_text=live_label).first.click()
+            timeline.add("browser", "Live tab opened")
+
+            # Root checkbox of the channel tree, selectMode "hier" selects all.
+            # The sidebar with the tree starts collapsed in headless Chromium.
+            root_checkbox = page.locator(".wb-row .wb-checkbox").first
+            if not root_checkbox.is_visible():
+                page.locator(".left-navbar-button button").first.click()
+                timeline.add("browser", "sidebar opened")
+            root_checkbox.click()
+            deadline = time.monotonic() + 15
+            while not view._selected and time.monotonic() < deadline:
+                page.wait_for_timeout(100)
+            timeline.add("browser", f"channels selected: {len(view._selected)}")
+            assert view._selected, "no channel selected"
+
+            page.get_by_role("button", name=live_label, exact=True).click()
+            timeline.add("browser", "Live toggle clicked")
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and not (
+                getattr(view, "_live_fig_built", False)
+                and any(view._live_buffers.values())
+            ):
+                page.wait_for_timeout(100)
+            assert getattr(view, "_live_fig_built", False) and any(
+                view._live_buffers.values()
+            )
+            page.wait_for_timeout(3000)
+
+            button = page.get_by_role("button", name=record_label, exact=True)
+
+            def browser_state():
+                return button.evaluate(
+                    "el => ({active: el.classList.contains('bk-active'),"
+                    " ariaPressed: el.getAttribute('aria-pressed'),"
+                    " disabled: el.disabled})"
+                )
+
+            toggle_id = id(view._record_toggle)
+            toggle = view._record_toggle
+            timeline.add("browser", f"before click: {browser_state()}")
+            timeline.add(
+                "server",
+                f"before click: value={toggle.value} disabled={toggle.disabled} "
+                f"auto_archive={ctrl.auto_archive} toggle_id={toggle_id}",
+            )
+            click_time = timeline.now()
+            timeline.add("browser", "Record click")
+            button.click()
+            end = time.monotonic() + LIVE_OBSERVE_SECONDS
+            while time.monotonic() < end:
+                state = browser_state()
+                toggle = view._record_toggle
+                if id(toggle) != toggle_id:
+                    timeline.add(
+                        "server",
+                        f"record toggle object changed: {toggle_id} -> {id(toggle)}",
+                    )
+                    toggle_id = id(toggle)
+                samples.append((state, toggle.value, toggle.disabled))
+                timeline.add(
+                    "sample",
+                    f"browser active={state['active']} "
+                    f"aria={state['ariaPressed']} disabled={state['disabled']} | "
+                    f"server value={toggle.value} disabled={toggle.disabled} | "
+                    f"auto_archive={ctrl.auto_archive} toggle_id={id(toggle)}",
+                )
+                page.wait_for_timeout(SAMPLE_INTERVAL * 1000)
+            final_auto_archive = ctrl.auto_archive
+            browser.close()
+    finally:
+        server.stop()
+        opcua.stop()
+        print(f"\nvariant: {variant}")
+        timeline.dump()
+        print(f"configure_auto_archive calls (enable, t): {calls}")
+        print(f"_update_live_plot runs: {len(live_runs)}")
 
     click_calls = [c for c in calls if c[1] >= click_time]
     state, value, disabled = samples[-1]
