@@ -184,12 +184,13 @@ class LiveDataToolView(DataToolView):
         )
         self._live_toggle.param.watch(self._on_live_toggle, ["value"])
 
+        recording = any(getattr(c, "auto_archive", False) for c in self._recordable())
         self._record_toggle = pn.widgets.Toggle(
-            name=_t("record", self.lang),
             button_type="danger",
-            value=any(getattr(c, "auto_archive", False) for c in self._recordable()),
+            value=recording,
             disabled=not self._recordable(),
         )
+        self._set_record_look(recording)
         self._record_toggle.param.watch(self._on_record_toggle, ["value"])
 
         self._live_panel = pn.Column(
@@ -244,6 +245,22 @@ class LiveDataToolView(DataToolView):
             and getattr(c, "archive_database", None) is not None
         ]
 
+    def _set_record_look(self, state: Any) -> None:
+        """Set label and style of the record toggle.
+
+        ``state`` is True (recording), False (off), ``"starting"`` or
+        ``"stopping"``. Only ``name`` and ``button_style`` change, the
+        watcher is on ``value`` only.
+        """
+        if state is True:
+            name, style = _t("recording", self.lang), "solid"
+        elif state in ("starting", "stopping"):
+            name, style = _t(state, self.lang), "outline"
+        else:
+            name, style = _t("record", self.lang), "outline"
+        self._record_toggle.name = name
+        self._record_toggle.button_style = style
+
     def _on_record_toggle(self, event):
         if self._record_guard or self._record_toggle.disabled:
             return
@@ -260,6 +277,7 @@ class LiveDataToolView(DataToolView):
         from opensemantic.base import DataToolMixin
 
         self._record_toggle.disabled = True
+        self._set_record_look("starting" if enable else "stopping")
         try:
             for ctrl in self._recordable():
                 await ctrl.configure_auto_archive(
@@ -269,13 +287,15 @@ class LiveDataToolView(DataToolView):
             _logger.error("Failed to switch recording: %s", e)
         finally:
             # Show the real state, the flag may have changed before an error
+            recording = any(
+                getattr(c, "auto_archive", False) for c in self._recordable()
+            )
             self._record_guard = True
             try:
-                self._record_toggle.value = any(
-                    getattr(c, "auto_archive", False) for c in self._recordable()
-                )
+                self._record_toggle.value = recording
             finally:
                 self._record_guard = False
+            self._set_record_look(recording)
             self._record_toggle.disabled = not self._recordable()
 
     def _install_live_callbacks(self):

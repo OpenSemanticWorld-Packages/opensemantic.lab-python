@@ -27,6 +27,7 @@ import asyncio
 import datetime as dt
 import os
 import random
+import re
 import socket
 import threading
 import time
@@ -62,6 +63,16 @@ from tests.test_live_view_recording import (  # noqa: E402
     StubArchiveDatabase,
     make_ctrl,
 )
+
+RECORDING_TEXT = _t("recording", "en")
+
+
+def record_button(page, lang):
+    """The record toggle in any of its labels (the label shows the state)."""
+    labels = [_t(k, lang) for k in ("record", "recording", "starting", "stopping")]
+    pattern = re.compile("^(" + "|".join(re.escape(x) for x in labels) + ")$")
+    return page.get_by_role("button", name=pattern)
+
 
 OBSERVE_SECONDS = 4.0
 SAMPLE_INTERVAL = 0.25
@@ -261,11 +272,10 @@ def test_record_toggle_single_click_in_browser(variant, monkeypatch):
             page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
             assert len(views) == 1
             view = views[0]
-            record_label = _t("record", view.lang)
             live_label = _t("live", view.lang)
 
             page.locator(".bk-tab", has_text=live_label).first.click()
-            button = page.get_by_role("button", name=record_label, exact=True)
+            button = record_button(page, view.lang)
             button.wait_for(state="visible", timeout=20000)
 
             def browser_state():
@@ -298,6 +308,7 @@ def test_record_toggle_single_click_in_browser(variant, monkeypatch):
                 )
                 page.wait_for_timeout(SAMPLE_INTERVAL * 1000)
             final_auto_archive = ctrl.auto_archive
+            button_text = button.inner_text()
             browser.close()
     finally:
         server.stop()
@@ -313,6 +324,7 @@ def test_record_toggle_single_click_in_browser(variant, monkeypatch):
     assert state["active"] is True
     assert disabled is False
     assert state["disabled"] is False
+    assert button_text == RECORDING_TEXT
 
 
 LIVE_OBSERVE_SECONDS = 6.0
@@ -497,7 +509,6 @@ def test_record_toggle_single_click_with_live_data(variant, monkeypatch):
             page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
             assert len(views) == 1
             view = views[0]
-            record_label = _t("record", view.lang)
             live_label = _t("live", view.lang)
 
             page.locator(".bk-tab", has_text=live_label).first.click()
@@ -529,7 +540,7 @@ def test_record_toggle_single_click_with_live_data(variant, monkeypatch):
             )
             page.wait_for_timeout(3000)
 
-            button = page.get_by_role("button", name=record_label, exact=True)
+            button = record_button(page, view.lang)
 
             def browser_state():
                 return button.evaluate(
@@ -600,7 +611,10 @@ def test_record_toggle_single_click_with_live_data(variant, monkeypatch):
                 )
                 page.wait_for_timeout(SAMPLE_INTERVAL * 1000)
             final_auto_archive = ctrl.auto_archive
+            button_text = button.inner_text()
             if edge:
+                after_shot = toggle_shot_named(timeline.now() - click_time, "after")
+                print(f"after-call screenshot: {shot_dir / after_shot}")
                 # Diagnostic only: the look without the mouse over the button
                 page.mouse.move(5, 500)
                 page.wait_for_timeout(500)
@@ -634,9 +648,4 @@ def test_record_toggle_single_click_with_live_data(variant, monkeypatch):
     assert state["active"] is True
     assert disabled is False
     assert state["disabled"] is False
-    if edge:
-        # The "on" look right after the click (first sample)
-        assert state["color"] == samples[0][0]["color"], (
-            state["color"],
-            samples[0][0]["color"],
-        )
+    assert button_text == RECORDING_TEXT

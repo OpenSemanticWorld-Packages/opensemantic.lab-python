@@ -16,8 +16,11 @@ class StubArchiveDatabase:
         self.flushed = 0
         self.fail_tools_list = False
         self.fail_flush = False
+        self.tools_list_gate = None
 
     async def get_tools_list(self):
+        if self.tools_list_gate is not None:
+            await self.tools_list_gate.wait()
         if self.fail_tools_list:
             raise RuntimeError("tools list failed")
         return self.tool_ids
@@ -152,3 +155,78 @@ def test_stop_live_keeps_other_view_chain():
     view_a._start_live()
     view_a._stop_live()
     assert ctrl._channel_datachange_notification_callback is original_callback
+
+
+def look(view):
+    toggle = view._record_toggle
+    return toggle.name, toggle.button_style
+
+
+OFF = ("Record", "outline")
+ON = ("● Recording", "solid")
+
+
+def test_record_toggle_initial_look():
+    ctrl, _ = make_ctrl()
+    assert look(make_view(ctrl, auto_start_clients=False)) == OFF
+    ctrl, _ = make_ctrl(auto_archive=True)
+    assert look(make_view(ctrl, auto_start_clients=False)) == ON
+
+
+def test_record_toggle_look_after_enable_and_disable():
+    ctrl, _ = make_ctrl()
+    view = make_view(ctrl, auto_start_clients=False)
+    asyncio.run(drive_toggle(view, True))
+    assert look(view) == ON
+    asyncio.run(drive_toggle(view, False))
+    assert look(view) == OFF
+    assert view._record_toggle.button_type == "danger"
+
+
+def test_record_toggle_look_during_call():
+    ctrl, stub = make_ctrl()
+    view = make_view(ctrl, auto_start_clients=False)
+
+    async def run():
+        stub.tools_list_gate = asyncio.Event()
+        view._record_toggle.value = True
+        for _ in range(5):
+            await asyncio.sleep(0)
+        during_enable = (view._record_toggle.name, view._record_toggle.disabled)
+        stub.tools_list_gate.set()
+        current = asyncio.current_task()
+        await asyncio.gather(*[t for t in asyncio.all_tasks() if t is not current])
+        # disable: flush waits on its own gate
+        gate = asyncio.Event()
+
+        async def slow_flush():
+            await gate.wait()
+
+        stub.flush_buffer = slow_flush
+        view._record_toggle.value = False
+        for _ in range(5):
+            await asyncio.sleep(0)
+        during_disable = (view._record_toggle.name, view._record_toggle.disabled)
+        gate.set()
+        await asyncio.gather(*[t for t in asyncio.all_tasks() if t is not current])
+        return during_enable, during_disable
+
+    during_enable, during_disable = asyncio.run(run())
+    assert during_enable == ("Starting...", True)
+    assert during_disable == ("Stopping...", True)
+    assert look(view) == OFF
+
+
+def test_record_toggle_look_matches_real_state_after_errors():
+    ctrl, stub = make_ctrl()
+    stub.fail_tools_list = True
+    view = make_view(ctrl, auto_start_clients=False)
+    asyncio.run(drive_toggle(view, True))
+    assert ctrl.auto_archive is True
+    assert look(view) == ON
+    ctrl, stub = make_ctrl(auto_archive=True)
+    stub.fail_flush = True
+    view = make_view(ctrl, auto_start_clients=False)
+    asyncio.run(drive_toggle(view, False))
+    assert ctrl.auto_archive is False
+    assert look(view) == OFF
