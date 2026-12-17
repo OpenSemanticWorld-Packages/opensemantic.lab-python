@@ -149,3 +149,37 @@ def test_stop_while_connect_hangs():
     assert elapsed < 6.0
     assert ControllerState.connected not in seen_states
     assert state == ControllerState.stopped
+
+
+def test_stop_on_fresh_controller():
+    # never started: nothing to signal, stop() only sets the state
+    ctrl = make_client("opc.tcp://127.0.0.1:1/")
+    asyncio.run(ctrl.stop())
+    assert ctrl._state == ControllerState.stopping
+
+
+def test_stop_running_server():
+    # run_as_server never creates a stop event
+    async def wait_until_serving(port):
+        for _ in range(100):
+            try:
+                _reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            except OSError:
+                await asyncio.sleep(0.1)
+                continue
+            writer.close()
+            return
+        raise AssertionError("server did not start")
+
+    async def run():
+        port = free_port()
+        server = make_client(f"opc.tcp://127.0.0.1:{port}/")
+        task = asyncio.ensure_future(server.run_as_server())
+        try:
+            await wait_until_serving(port)
+            await server.stop()
+            await asyncio.wait_for(task, timeout=5)
+        finally:
+            await cancel(task)
+
+    asyncio.run(run())

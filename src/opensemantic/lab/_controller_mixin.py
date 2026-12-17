@@ -179,8 +179,9 @@ class OpcUaServerMixin(DataToolMixin):
         from opensemantic.lab._controller import ControllerState
 
         # Set before the flush so that a connect or reconnect in progress
-        # sees the request. None when run_as_client has not started yet.
-        if self._stop_requested is not None:
+        # sees the request. Not an Event when run_as_client has not started
+        # (unassigned private attributes of v1 models are not their default).
+        if isinstance(self._stop_requested, asyncio.Event):
             self._stop_requested.set()
         await super().stop()
         # run_as_client may have returned while the flush was suspended
