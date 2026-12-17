@@ -15,7 +15,7 @@ COPY . /src/lab
 
 RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_OPENSEMANTIC_BASE=${BASE_VERSION} \
     SETUPTOOLS_SCM_PRETEND_VERSION_FOR_OPENSEMANTIC_LAB=${LAB_VERSION} \
-    pip install "/src/base[controller]" "/src/lab[controller,view]" \
+    pip install "asyncua>=1.1.8,<2" "/src/base[controller]" "/src/lab[controller,view]" \
     && rm -rf /src
 
 COPY docker/client/run_client.py /app/run_client.py
