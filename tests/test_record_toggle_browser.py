@@ -15,16 +15,22 @@ Variants:
   server with 32 channels; in the browser all channels are selected and Live
   is switched on before the Record click, so notifications arrive and the
   periodic live plot update runs
+- ``edge_live``: as ``client_app_live``, in the installed Microsoft Edge in
+  a visible window, observed for 4 s with a screenshot of the toggle area
+  per sample. Runs only with ``RUN_EDGE_BROWSER_TEST=1``.
 
 Result on 2026-12-17: no variant reproduces the bug (the browser kept the
 toggle on in every run), so all variants pass.
 """
 
 import asyncio
+import datetime as dt
+import os
 import random
 import socket
 import threading
 import time
+from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
 import pytest
@@ -310,6 +316,12 @@ def test_record_toggle_single_click_in_browser(variant, monkeypatch):
 
 
 LIVE_OBSERVE_SECONDS = 6.0
+EDGE_OBSERVE_SECONDS = 4.0
+EDGE_SHOT_DIR = Path(
+    "C:/Users/feiler/gitlab/ISC Digital/OPC-UA/Clients/"
+    "opensematic-lab-client-phase1/.superpowers/sdd/"
+    "2026-12-16-phase2-client-plan/edge-shots"
+)
 LIVE_SERVER_UUID = uuid5(NAMESPACE_URL, "Record Toggle Live Server")
 
 
@@ -364,9 +376,19 @@ def opcua_server_thread(server_ctrl):
     return LoopThread(serve)
 
 
-@pytest.mark.parametrize("variant", ["client_app_live"])
+@pytest.mark.parametrize("variant", ["client_app_live", "edge_live"])
 def test_record_toggle_single_click_with_live_data(variant, monkeypatch):
-    # Does not reproduce the bug: passes in 3 of 3 runs on 2026-12-17
+    # client_app_live does not reproduce the bug: passes in 3 of 3 runs on
+    # 2026-12-17
+    edge = variant == "edge_live"
+    if edge and os.environ.get("RUN_EDGE_BROWSER_TEST") != "1":
+        pytest.skip("opens an Edge window, set RUN_EDGE_BROWSER_TEST=1")
+    observe_seconds = EDGE_OBSERVE_SECONDS if edge else LIVE_OBSERVE_SECONDS
+    shot_dir = None
+    if edge:
+        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        shot_dir = EDGE_SHOT_DIR / f"run-{stamp}"
+        shot_dir.mkdir(parents=True, exist_ok=True)
     timeline = Timeline()
     url = f"opc.tcp://127.0.0.1:{free_port()}"
     opcua = opcua_server_thread(make_live_definition(url))
@@ -453,6 +475,7 @@ def test_record_toggle_single_click_with_live_data(variant, monkeypatch):
     server = client_app_server(ClientApp(config), port)
 
     samples = []
+    edge_table = []
     click_time = None
     final_auto_archive = None
     opcua.start()
@@ -460,7 +483,11 @@ def test_record_toggle_single_click_with_live_data(variant, monkeypatch):
     try:
         server.start()
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            if edge:
+                browser = p.chromium.launch(channel="msedge", headless=False)
+                timeline.add("browser", f"Edge {browser.version}")
+            else:
+                browser = p.chromium.launch(headless=True)
             page = browser.new_page(viewport={"width": 1920, "height": 1080})
             page.on(
                 "console",
@@ -508,8 +535,31 @@ def test_record_toggle_single_click_with_live_data(variant, monkeypatch):
                 return button.evaluate(
                     "el => ({active: el.classList.contains('bk-active'),"
                     " ariaPressed: el.getAttribute('aria-pressed'),"
-                    " disabled: el.disabled})"
+                    " disabled: el.disabled,"
+                    " color: getComputedStyle(el).backgroundColor,"
+                    " classes: el.className,"
+                    " parentClasses: (el.parentElement"
+                    " ? el.parentElement.className"
+                    " : 'host:' + el.getRootNode().host.className)})"
                 )
+
+            def toggle_shot(t_rel):
+                box = button.bounding_box()
+                clip = {
+                    "x": max(box["x"] - 20, 0),
+                    "y": max(box["y"] - 10, 0),
+                    "width": box["width"] + 40,
+                    "height": box["height"] + 20,
+                }
+                name = f"t{t_rel:+06.2f}s.png"
+                page.screenshot(path=str(shot_dir / name), clip=clip)
+                return name
+
+            def toggle_shot_named(t_rel, suffix):
+                name = toggle_shot(t_rel)
+                new = name.replace(".png", f"-{suffix}.png")
+                (shot_dir / name).replace(shot_dir / new)
+                return new
 
             toggle_id = id(view._record_toggle)
             toggle = view._record_toggle
@@ -520,11 +570,19 @@ def test_record_toggle_single_click_with_live_data(variant, monkeypatch):
                 f"auto_archive={ctrl.auto_archive} toggle_id={toggle_id}",
             )
             click_time = timeline.now()
+            if edge:
+                state = browser_state()
+                shot = toggle_shot_named(-0.01, "before")
+                edge_table.append((-0.01, state, view._record_toggle.value, shot))
             timeline.add("browser", "Record click")
             button.click()
-            end = time.monotonic() + LIVE_OBSERVE_SECONDS
+            end = time.monotonic() + observe_seconds
             while time.monotonic() < end:
                 state = browser_state()
+                if edge:
+                    t_rel = timeline.now() - click_time
+                    shot = toggle_shot(t_rel)
+                    edge_table.append((t_rel, state, view._record_toggle.value, shot))
                 toggle = view._record_toggle
                 if id(toggle) != toggle_id:
                     timeline.add(
@@ -542,6 +600,14 @@ def test_record_toggle_single_click_with_live_data(variant, monkeypatch):
                 )
                 page.wait_for_timeout(SAMPLE_INTERVAL * 1000)
             final_auto_archive = ctrl.auto_archive
+            if edge:
+                # Diagnostic only: the look without the mouse over the button
+                page.mouse.move(5, 500)
+                page.wait_for_timeout(500)
+                t_rel = timeline.now() - click_time
+                state = browser_state()
+                shot = toggle_shot_named(t_rel, "mouse-away")
+                edge_table.append((t_rel, state, view._record_toggle.value, shot))
             browser.close()
     finally:
         server.stop()
@@ -550,6 +616,15 @@ def test_record_toggle_single_click_with_live_data(variant, monkeypatch):
         timeline.dump()
         print(f"configure_auto_archive calls (enable, t): {calls}")
         print(f"_update_live_plot runs: {len(live_runs)}")
+        if edge:
+            print(f"screenshots: {shot_dir}")
+            print("t_after_click | bk-active | color | classes | parent | server")
+            for t_rel, st, val, shot in edge_table:
+                print(
+                    f"{t_rel:6.2f} | {st['active']} | {st['color']} | "
+                    f"{st['classes']} | {st['parentClasses']} | value={val} "
+                    f"| {shot}"
+                )
 
     click_calls = [c for c in calls if c[1] >= click_time]
     state, value, disabled = samples[-1]
@@ -559,3 +634,9 @@ def test_record_toggle_single_click_with_live_data(variant, monkeypatch):
     assert state["active"] is True
     assert disabled is False
     assert state["disabled"] is False
+    if edge:
+        # The "on" look right after the click (first sample)
+        assert state["color"] == samples[0][0]["color"], (
+            state["color"],
+            samples[0][0]["color"],
+        )
