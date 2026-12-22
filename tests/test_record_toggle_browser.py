@@ -17,7 +17,8 @@ Variants:
   periodic live plot update runs
 - ``edge_live``: as ``client_app_live``, in the installed Microsoft Edge in
   a visible window, observed for 4 s with a screenshot of the toggle area
-  per sample. Runs only with ``RUN_EDGE_BROWSER_TEST=1``.
+  per sample. Runs only with ``RUN_EDGE_BROWSER_TEST=1``. Screenshots go to
+  the directory in ``EDGE_SHOT_DIR``, else to the pytest ``tmp_path``.
 
 Result on 2026-12-17: no variant reproduces the bug (the browser kept the
 toggle on in every run), so all variants pass.
@@ -329,11 +330,6 @@ def test_record_toggle_single_click_in_browser(variant, monkeypatch):
 
 LIVE_OBSERVE_SECONDS = 6.0
 EDGE_OBSERVE_SECONDS = 4.0
-EDGE_SHOT_DIR = Path(
-    "C:/Users/feiler/gitlab/ISC Digital/OPC-UA/Clients/"
-    "opensematic-lab-client-phase1/.superpowers/sdd/"
-    "2026-12-16-phase2-client-plan/edge-shots"
-)
 LIVE_SERVER_UUID = uuid5(NAMESPACE_URL, "Record Toggle Live Server")
 
 
@@ -389,7 +385,7 @@ def opcua_server_thread(server_ctrl):
 
 
 @pytest.mark.parametrize("variant", ["client_app_live", "edge_live"])
-def test_record_toggle_single_click_with_live_data(variant, monkeypatch):
+def test_record_toggle_single_click_with_live_data(variant, monkeypatch, tmp_path):
     # client_app_live does not reproduce the bug: passes in 3 of 3 runs on
     # 2026-12-17
     edge = variant == "edge_live"
@@ -399,7 +395,9 @@ def test_record_toggle_single_click_with_live_data(variant, monkeypatch):
     shot_dir = None
     if edge:
         stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-        shot_dir = EDGE_SHOT_DIR / f"run-{stamp}"
+        # screenshots go to EDGE_SHOT_DIR when set, else to tmp_path
+        shot_root = Path(os.environ.get("EDGE_SHOT_DIR") or tmp_path)
+        shot_dir = shot_root / f"run-{stamp}"
         shot_dir.mkdir(parents=True, exist_ok=True)
     timeline = Timeline()
     url = f"opc.tcp://127.0.0.1:{free_port()}"
