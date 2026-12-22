@@ -52,7 +52,9 @@ class ClientAppConfig:
     offline_buffer_path: PathLike = "buffered_data.sqlite"
     """SQLite buffer for rows while the PostgREST server is unreachable."""
     record_on_start: bool = False
-    """Recording state at start."""
+    """Recording state at start. Applied by ``start()`` after the client task
+    has started. When the TSDB is unreachable, recording stays on and the rows
+    go to the offline buffer."""
     flush_interval_s: float = 5.0
     """Interval of the time-based flush of the memory buffer."""
     gui_address: str = "127.0.0.1"
@@ -133,6 +135,12 @@ def _parse_optional_str(name: str, value: str) -> Optional[str]:
     return value or None
 
 
+def _parse_required_str(name: str, value: str) -> str:
+    if not value.strip():
+        raise ValueError(f"{name} must not be empty")
+    return value
+
+
 _PARSERS = {
     "record_on_start": _parse_bool,
     "flush_interval_s": _parse_float,
@@ -141,7 +149,7 @@ _PARSERS = {
     "source": lambda name, value: value,
     "osl_domain": lambda name, value: value,
     "gui_address": lambda name, value: value,
-    "offline_buffer_path": lambda name, value: value,
+    "offline_buffer_path": _parse_required_str,
 }
 
 
@@ -272,11 +280,14 @@ class ClientApp:
             _logger.info("Offline buffer: %s", Path(cfg.offline_buffer_path).resolve())
         else:
             _logger.info("No PostgREST URL, recording is disabled")
+        # Always start without recording: an enable error in run_as_client
+        # would end the client before it connects.
         params = type(ctrl).RunAsClientParams(
             channel_datachange_notification_callback=self._handle_data_change,
-            auto_archive=cfg.record_on_start,
+            auto_archive=False,
         )
         self._client_task = asyncio.ensure_future(ctrl.run_as_client(params))
+        self._client_task.add_done_callback(self._on_client_done)
         self._flush_task = asyncio.ensure_future(self._flush_loop())
         # run_as_client stores the callback before its first await. A view
         # created after this point wraps the app callback. Compare with the
@@ -287,6 +298,29 @@ class ClientApp:
             and not self._client_task.done()
         ):
             await asyncio.sleep(0.01)
+        # Apply record_on_start here, not after the connect, so that start()
+        # does not wait for an unreachable OPC UA server. run_as_client has
+        # already set auto_archive False before it stored the callback, so it
+        # does not overwrite the value set here.
+        if cfg.record_on_start and not self._client_task.done():
+            try:
+                await self.set_recording(True)
+            except Exception as e:
+                # auto_archive stays True: rows go to the offline buffer
+                _logger.error("Failed to start recording: %s", e)
+
+    def _on_client_done(self, task: asyncio.Future) -> None:
+        """Request a stop when the client ends with an error on its own."""
+        if task.cancelled() or task.exception() is None:
+            return
+        if self._stop_task is not None or self._serve_stop.is_set():
+            return
+        _logger.error(
+            "Client ended with an error, stopping: %s",
+            task.exception(),
+            exc_info=task.exception(),
+        )
+        self.request_stop()
 
     async def set_recording(self, enable: bool) -> None:
         """Start or stop recording to the TSDB."""
@@ -330,6 +364,11 @@ class ClientApp:
             except Exception as e:
                 _logger.error("Client ended with an error: %s", e)
         if self._archive is not None:
+            # rows that arrived after the controller's stop flush
+            try:
+                await self.controller.flush_buffer()
+            except Exception as e:
+                _logger.error("Final flush failed: %s", e)
             await self._archive.stop_offline_sync(timeout_s=OFFLINE_SYNC_STOP_TIMEOUT_S)
 
     def request_stop(self) -> None:
@@ -357,9 +396,11 @@ class ClientApp:
             _logger.info("GUI at http://%s:%s/", cfg.gui_address, cfg.gui_port)
             await self._serve_stop.wait()
         finally:
-            if server is not None:
-                await server.stop_async()
-            await self.stop()
+            try:
+                if server is not None:
+                    await server.stop_async()
+            finally:
+                await self.stop()
 
 
 def main(config: ClientAppConfig) -> None:

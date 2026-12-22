@@ -35,6 +35,9 @@ from opensemantic.base.view._datatool_dashboard import (
 
 _logger = logging.getLogger(__name__)
 
+RECORD_REFRESH_MS = 1000
+"""Interval of the record toggle refresh in a browser session."""
+
 
 class LiveConfig(BaseModel):
     """Config of the live-subscription component (the rolling realtime plot)."""
@@ -147,6 +150,7 @@ class LiveDataToolView(DataToolView):
         self._periodic_callback = None
         self._original_callbacks: Dict[str, Any] = {}
         self._live_wrappers: Dict[str, Any] = {}
+        self._record_refresh = None
 
         super().__init__(
             controllers=controllers,
@@ -156,6 +160,15 @@ class LiveDataToolView(DataToolView):
             url_sync=url_sync,
             url_mode=url_mode,
         )
+
+        # In a browser session: show recording changes made elsewhere and
+        # remove the live callbacks when the session closes. Outside a
+        # session, on_session_destroyed would register for every later one.
+        if pn.state.curdoc is not None:
+            self._record_refresh = pn.state.add_periodic_callback(
+                self._refresh_record_toggle, period=RECORD_REFRESH_MS
+            )
+            pn.state.on_session_destroyed(self._on_session_destroyed)
 
     @staticmethod
     def _is_opcua_controller(ctrl: Any) -> bool:
@@ -260,6 +273,29 @@ class LiveDataToolView(DataToolView):
             name, style = _t("record", self.lang), "outline"
         self._record_toggle.name = name
         self._record_toggle.button_style = style
+
+    def _refresh_record_toggle(self) -> None:
+        """Show the real recording state, which another session may change.
+
+        Skipped while the toggle is disabled (a switch is running or there is
+        nothing to record). Sets the value without triggering the watcher.
+        """
+        if self._record_toggle.disabled:
+            return
+        recording = any(getattr(c, "auto_archive", False) for c in self._recordable())
+        self._record_guard = True
+        try:
+            self._record_toggle.value = recording
+        finally:
+            self._record_guard = False
+        self._set_record_look(recording)
+
+    def _on_session_destroyed(self, session_context: Any) -> None:
+        """Stop the refresh and the live updates of a closed browser session."""
+        if self._record_refresh is not None:
+            self._record_refresh.stop()
+            self._record_refresh = None
+        self._stop_live()
 
     def _on_record_toggle(self, event):
         if self._record_guard or self._record_toggle.disabled:

@@ -409,3 +409,140 @@ def test_token_never_logged(tmp_path, stub, caplog):
     asyncio.run(run())
     assert PGRST_URL in caplog.text
     assert "secret-token" not in caplog.text
+
+
+def test_config_from_env_rejects_empty_offline_buffer_path():
+    with pytest.raises(ValueError, match="OSL_CLIENT_OFFLINE_BUFFER_PATH"):
+        config_from_env(ClientAppConfig(), {"OSL_CLIENT_OFFLINE_BUFFER_PATH": ""})
+
+
+class TsdbDownArchive(StubArchive):
+    """The TSDB is unreachable: ``get_tools_list`` raises, writes are kept."""
+
+    def __init__(self):
+        super().__init__()
+        self.writes = 0
+
+    async def get_tools_list(self):
+        raise ConnectionError("TSDB unreachable")
+
+    async def write_tool_channel_raw(self, params):
+        self.writes += 1
+
+
+@needs_server
+def test_record_on_start_with_tsdb_down_still_connects(tmp_path, monkeypatch):
+    archive = TsdbDownArchive()
+    monkeypatch.setattr(
+        DataToolMixin,
+        "create_archive_database",
+        lambda self, db, buffer_offline_location=None: archive,
+    )
+
+    async def run():
+        url = f"opc.tcp://127.0.0.1:{free_port()}/"
+        server = make_client(url)
+
+        async def generate(_params):
+            return time.monotonic() % 10
+
+        server_task = asyncio.ensure_future(
+            server.run_as_server(
+                type(server).RunAsServerParams(get_channel_value_callback=generate)
+            )
+        )
+        notifications = 0
+
+        async def on_change(_params):
+            nonlocal notifications
+            notifications += 1
+
+        app = ClientApp(
+            pgrst_cfg(tmp_path, opcua_url=url, record_on_start=True),
+            on_data_change=on_change,
+        )
+        try:
+            await app.start()
+            await wait_for(
+                lambda: app.controller._state == ControllerState.connected, 10
+            )
+            await wait_for(lambda: notifications > 0, 5)
+            return app.controller.auto_archive, app._serve_stop.is_set()
+        finally:
+            await app.stop()
+            server_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await server_task
+            with contextlib.suppress(Exception):
+                await server.stop()
+
+    recording, stop_requested = asyncio.run(run())
+    assert recording is True
+    assert archive.writes > 0
+    assert stop_requested is False
+
+
+def test_client_task_error_requests_stop(tmp_path, stub, monkeypatch, caplog):
+    from opensemantic.lab.v1 import OpcUaServer
+
+    async def failing_run_as_client(self, params=None):
+        raise RuntimeError("client broke")
+
+    monkeypatch.setattr(OpcUaServer, "run_as_client", failing_run_as_client)
+    app = ClientApp(pgrst_cfg(tmp_path))
+
+    async def run():
+        await app.start()
+        await asyncio.sleep(0.05)
+        requested = app._serve_stop.is_set()
+        await app.stop()
+        return requested
+
+    assert asyncio.run(run()) is True
+    assert "client broke" in caplog.text
+
+
+def test_client_task_end_after_stop_does_not_request_stop(tmp_path, stub):
+    app = ClientApp(pgrst_cfg(tmp_path))
+
+    async def run():
+        await app.start()
+        await app.stop()
+        await asyncio.sleep(0.05)
+        return app._serve_stop.is_set()
+
+    assert asyncio.run(run()) is False
+
+
+def test_rows_after_controller_stop_are_flushed(tmp_path, stub, monkeypatch):
+    from opensemantic.lab.v1 import OpcUaServer
+
+    events = []
+    original_stop = OpcUaServer.stop
+
+    async def stop_then_row(self):
+        await original_stop(self)
+        # a notification that arrives after the controller's stop flush
+        events.append("row")
+
+    monkeypatch.setattr(OpcUaServer, "stop", stop_then_row)
+
+    async def flush():
+        events.append("flush")
+
+    async def stop_sync(timeout_s=10.0):
+        events.append("stop_offline_sync")
+
+    stub.flush_buffer = flush
+    stub.stop_offline_sync = stop_sync
+    app = ClientApp(pgrst_cfg(tmp_path))
+
+    async def run():
+        await app.start()
+        await app.stop()
+
+    asyncio.run(run())
+    row = events.index("row")
+    assert "flush" in events[row:]
+    assert events[-1] == "stop_offline_sync"
+    assert events.index("flush", row) < events.index("stop_offline_sync")

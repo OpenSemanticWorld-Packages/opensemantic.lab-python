@@ -230,3 +230,89 @@ def test_record_toggle_look_matches_real_state_after_errors():
     asyncio.run(drive_toggle(view, False))
     assert ctrl.auto_archive is False
     assert look(view) == OFF
+
+
+def test_session_destroy_restores_callback():
+    ctrl, _ = make_ctrl()
+    original_callback = AsyncMock()
+    ctrl._channel_datachange_notification_callback = original_callback
+    view = make_view(ctrl, auto_start_clients=False)
+    view._selected = [(ctrl, ctrl.data_channels[0])]
+    view._start_live()
+    view._on_session_destroyed(None)
+    assert ctrl._channel_datachange_notification_callback is original_callback
+    assert view._live_active is False
+    assert view._periodic_callback is None
+
+
+def test_session_destroy_below_other_view_only_forwards():
+    ctrl, _ = make_ctrl()
+    original_callback = AsyncMock()
+    ctrl._channel_datachange_notification_callback = original_callback
+    view_a = make_view(ctrl, auto_start_clients=False)
+    view_b = make_view(ctrl, auto_start_clients=False)
+    channel = ctrl.data_channels[0]
+    for view in (view_a, view_b):
+        view._selected = [(ctrl, channel)]
+    view_a._start_live()
+    view_b._start_live()
+    view_a._on_session_destroyed(None)
+    params = SimpleNamespace(channel=channel, value=1.0, timestamp=None)
+    asyncio.run(ctrl._channel_datachange_notification_callback(params))
+    assert len(view_a._live_buffers) == 0
+    assert len(view_b._live_buffers) > 0
+    assert original_callback.await_count == 1
+    view_b._stop_live()
+    assert view_b._live_wrappers == {}
+
+
+def test_session_registers_destroy_and_refresh():
+    import panel as pn
+    from bokeh.document import Document
+    from panel.io.state import set_curdoc
+
+    ctrl, _ = make_ctrl()
+    doc = Document()
+    with set_curdoc(doc):
+        view = make_view(ctrl, auto_start_clients=False)
+        refresh = view._record_refresh
+        assert refresh is not None and refresh.running
+        assert refresh.period == 1000
+        callbacks = list(doc.session_destroyed_callbacks)
+        assert len(callbacks) == 1
+        callbacks[0](None)
+    assert view._record_refresh is None
+    assert not refresh.running
+    assert pn.state.curdoc is None
+
+
+def test_no_session_no_refresh():
+    ctrl, _ = make_ctrl()
+    assert make_view(ctrl, auto_start_clients=False)._record_refresh is None
+
+
+def test_refresh_shows_external_recording_change():
+    ctrl, _ = make_ctrl()
+    view = make_view(ctrl, auto_start_clients=False)
+    calls = spy_apply(view)
+    ctrl.auto_archive = True
+    view._refresh_record_toggle()
+    assert view._record_toggle.value is True
+    assert look(view) == ON
+    ctrl.auto_archive = False
+    view._refresh_record_toggle()
+    assert view._record_toggle.value is False
+    assert look(view) == OFF
+    assert calls == []
+    assert view._record_toggle.disabled is False
+
+
+def test_refresh_skips_disabled_toggle():
+    ctrl, _ = make_ctrl()
+    view = make_view(ctrl, auto_start_clients=False)
+    view._record_toggle.disabled = True
+    view._set_record_look("starting")
+    ctrl.auto_archive = True
+    view._refresh_record_toggle()
+    assert view._record_toggle.value is False
+    assert view._record_toggle.name == "Starting..."
